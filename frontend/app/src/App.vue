@@ -5,6 +5,7 @@ import { api } from './api'
 import { auth, logout, refreshPendingUsers } from './auth'
 import { PASSWORD_PATH } from './router'
 import { displayDate, reminderLabel, taskDate, taskTime } from './format'
+import { icpRecord, policeRecord } from './filing'
 import { refresh, runAction, state } from './state'
 import Icon from './components/Icon.vue'
 import TaskDialog from './components/TaskDialog.vue'
@@ -18,12 +19,12 @@ let clock: ReturnType<typeof setInterval> | undefined
 const pendingCount = computed(() => state.actions.filter(action => action.status === 'pending' && new Date(action.expires_at).getTime() > state.clockNow).length)
 const detail = computed(() => state.tasks.find(task => task.id === state.detailTaskId))
 const detailIsAi = computed(() => Boolean(detail.value?.created_by_agent))
-const icpRecord = import.meta.env.VITE_ICP_RECORD?.trim() || '赣ICP备2026013160号-1'
-const policeRecord = import.meta.env.VITE_POLICE_RECORD?.trim()
 const route = useRoute()
 const router = useRouter()
 // 登录页、改密页使用独立布局，不显示导航和全局弹层。
 const isBarePage = computed(() => Boolean(route.meta.bare))
+// 资料库是全宽工作区：主区占满顶栏以下的高度，没有页脚（备案号在左侧目录底部）。
+const isWorkspace = computed(() => Boolean(route.meta.workspace))
 const menuOpen = ref(false)
 
 // 确认了当前用户、且不在独立页面时才加载业务数据，避免未登录时发出注定 401 的请求。
@@ -66,7 +67,7 @@ async function deleteTask(id: number, version: number) {
 </script>
 
 <template>
-  <div v-if="!isBarePage" class="shell site-shell">
+  <div v-if="!isBarePage" class="shell site-shell" :class="{ 'site-shell--workspace': isWorkspace }">
     <header class="topbar">
       <RouterLink to="/" class="brand" aria-label="小记首页"><span class="brand-mark"><Icon name="spark" :size="13" /></span>小记<span class="brand-period">.</span></RouterLink>
       <nav class="nav" aria-label="主导航">
@@ -85,7 +86,7 @@ async function deleteTask(id: number, version: number) {
     </header>
     <div v-if="state.error" class="notice error" role="alert">{{ state.error }}<button type="button" aria-label="关闭提示" @click="closeNotice">×</button></div>
     <RouterView />
-    <footer class="footer site-footer">
+    <footer v-if="!isWorkspace" class="footer site-footer">
       <div class="footer-info"><span>小记 · 把日子安排得刚刚好</span><span>任务与提案同步保存</span></div>
       <div v-if="icpRecord || policeRecord" class="footer-filing">
         <a v-if="icpRecord" href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">{{ icpRecord }}</a>

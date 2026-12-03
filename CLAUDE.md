@@ -28,6 +28,7 @@
 .venv/Scripts/python -m unittest discover -s backend/tests      # 后端测试
 .venv/Scripts/python -m backend.tests.postgres_smoke             # PostgreSQL 冒烟
 npm --prefix frontend/app run build                              # 前端类型检查 + 构建
+npm --prefix frontend/app run test                               # 前端单元测试（编辑器 Markdown 往返等）
 ```
 
 - 测评调用真实模型、耗时长，放到后台运行；命令和三层流水线（运行 / 只重新评分 / 校准）见 `backend/README.md`。

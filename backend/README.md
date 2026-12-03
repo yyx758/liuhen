@@ -4,7 +4,7 @@
 
 留痕是面向个人的任务管理 AI Agent。用户用自然语言描述任务，Agent 负责理解时间、查询任务和发起操作；后端负责校验、持久化、并发控制与操作留痕。项目优先保证结果可靠、过程可追溯，并能通过测评复现和比较版本表现。
 
-当前后端实现聚焦任务管理。Vue 前端位于 `frontend/app/`，已接入任务、对话、提案和审计 API。文档管理与检索、偏好和提醒仍是后续方向。
+当前后端实现任务管理、任务提醒和个人资料库。Vue 前端位于 `frontend/app/`，已接入任务、对话、提案、审计、通知和资料库 API。偏好管理仍是后续方向。
 
 ## 已实现的能力
 
@@ -14,7 +14,8 @@
 | Agent | 多轮对话；调用创建、查询任务和读取提案工具；修改与删除只生成待确认提案 |
 | 提案 | 独立的查询、确认、取消 API；前端可按当前待确认或会话读取提案；版本冲突、替换、过期和可判定执行失败有明确状态 |
 | 可靠性 | Chat 请求与直接创建的幂等处理、同一会话并发保护、确认与取消的事务竞争 |
-| 留痕 | 对话与工具过程持久化；业务操作写入只追加的审计日志 |
+| 资料库 | Markdown 笔记的新建、编辑、删除，分类与子笔记、移动、重命名分类；图片上传；关键词搜索；Agent 用只读工具检索和阅读笔记，回复附带来源 |
+| 留痕 | 对话与工具过程持久化；业务操作写入只追加的审计日志；笔记的自动保存按编辑会话合并显示 |
 | 流式输出 | `POST /chat/stream` 以 SSE 推送工具状态与回复预览，最终回复与持久化结果一致；客户端断开不中断本轮 |
 | 测评 | 47 条场景（含跨用户隔离、任务提醒、资料库检索与多跳、约 100 篇笔记的大库）、隔离数据库、固定测评时间点、业务规则评分、LLM 回复裁判和人工抽样校准；另有不调用模型的离线检索评测 |
 
@@ -151,7 +152,17 @@ python -m backend.app.main
 | `POST /tasks/{task_id}/proposals/delete` | 生成删除提案 |
 | `GET /actions/{action_id}` | 查询提案及状态 |
 | `POST /actions/{action_id}/confirm`、`/cancel` | 确认或取消提案 |
-| `GET /audit/events` | 查询审计事件，支持 `task_id`、`action_id`、`before_id`、`limit` |
+| `GET /documents/tree` | 本人全部笔记的元数据（不含正文），资料库目录、首页、分类页共用 |
+| `GET /documents/search` | 关键词搜索，按文档分组返回命中片段；`q` 用空格分隔、最多 5 个词，可选 `category`、`limit` |
+| `POST /documents` | 新建笔记；请求头 `Idempotency-Key`，可选 `X-Edit-Session`（编辑会话 ID，留痕按它合并）；带 `parent_id` 时建子笔记，分类跟随父笔记 |
+| `GET /documents/{id}` | 笔记全文、小节目录和互链解析结果 |
+| `PATCH /documents/{id}` | 修改标题、正文、分类或父笔记（移动）；请求头 `If-Match`，可选 `X-Edit-Session`；改分类时整棵子树跟着改，被连带修改的笔记在 `related` 里返回 |
+| `DELETE /documents/{id}` | 删除笔记；请求头 `If-Match`；子笔记上移一级，在 `related` 里返回 |
+| `POST /documents/categories/rename` | 重命名分类，新名称已存在时合并 |
+| `POST /documents/images`、`GET /documents/images/{public_id}` | 上传图片（请求体为图片原始字节）；读取本人的图片 |
+| `GET /audit/events/page` | 留痕页分页（`page`、`page_size`、`category`、`since`、`anchor_id`）；`grouped=true` 时同一编辑会话、同一次批量操作合并成一行，带 `group` 汇总 |
+| `GET /audit/summary` | 留痕页的概览数字 |
+| `GET /audit/events` | 查询审计事件，支持 `task_id`、`action_id`、`group_key`、`before_id`、`limit` |
 
 首次 Chat 请求示例：
 

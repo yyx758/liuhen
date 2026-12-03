@@ -3,12 +3,17 @@
 from datetime import datetime, timezone
 from typing import Literal
 
-from sqlalchemy import func, select
+from sqlalchemy import String, cast, func, select
 from sqlalchemy.orm import Session
 
 from backend.app.config.clock import now_utc
 from backend.app.models.operation_event import OperationEventORM
-from backend.app.schemas.operation_event import AuditEventPageRead, AuditSummaryRead, OperationEventRead
+from backend.app.schemas.operation_event import (
+    AuditEventPageRead,
+    AuditGroupRead,
+    AuditSummaryRead,
+    OperationEventRead,
+)
 
 EventCategory = Literal["all", "failed", "cancelled", "documents"]
 DOCUMENT_EVENT_TYPES = ("document_created", "document_updated", "document_deleted")
@@ -41,9 +46,14 @@ def record_document_event(
     user_id: int,
     details: dict,
     request_id: str | None = None,
+    group_key: str | None = None,
 ) -> None:
-    """文档的创建、修改、删除（PRD D14）；与业务变更在同一事务里写入。"""
-    _add_event(session, event_type, user_id=user_id, document_id=document_id, details=details, request_id=request_id)
+    """文档的创建、修改、删除（PRD D14）；与业务变更在同一事务里写入。
+    group_key：编辑会话或一次批量操作的分组键，留痕页按它合并显示（spec-library-editor 1.5）。"""
+    _add_event(
+        session, event_type, user_id=user_id, document_id=document_id, details=details,
+        request_id=request_id, group_key=group_key,
+    )
 
 
 def _add_event(
@@ -59,6 +69,7 @@ def _add_event(
     reason: str | None = None,
     details: dict | None = None,
     request_id: str | None = None,
+    group_key: str | None = None,
 ) -> None:
     session.add(OperationEventORM(
         user_id=user_id,
@@ -73,6 +84,7 @@ def _add_event(
         to_status=to_status,
         reason=reason,
         details=details,
+        group_key=group_key,
         created_at=int(now_utc().timestamp()),
     ))
 
@@ -86,8 +98,11 @@ def _event_conditions(
     request_id: str | None = None,
     since: int | None = None,
     category: EventCategory = "all",
+    group_key: str | None = None,
 ):
     conditions = [OperationEventORM.user_id == user_id]
+    if group_key is not None:
+        conditions.append(OperationEventORM.group_key == group_key)
     if task_id is not None:
         conditions.append(OperationEventORM.task_id == task_id)
     if document_id is not None:
@@ -144,6 +159,7 @@ def _read_rows(session: Session, rows: list[OperationEventORM]) -> list[Operatio
             details=row.details,
             created_at=datetime.fromtimestamp(row.created_at, timezone.utc),
             subject_title=title_from(row.details) or proposal_titles.get(row.action_id),
+            group_key=row.group_key,
         )
         for row in rows
     ]
@@ -160,11 +176,12 @@ def list_events(
     request_id: str | None = None,
     since: int | None = None,
     category: EventCategory = "all",
+    group_key: str | None = None,
     limit: int = 50,
 ) -> list[OperationEventRead]:
     conditions = _event_conditions(
         user_id=user_id, task_id=task_id, document_id=document_id, action_id=action_id,
-        request_id=request_id, since=since, category=category,
+        request_id=request_id, since=since, category=category, group_key=group_key,
     )
     if before_id is not None:
         conditions.append(OperationEventORM.id < before_id)
@@ -188,7 +205,9 @@ def page_events(
     since: int | None = None,
     category: EventCategory = "all",
     anchor_id: int | None = None,
+    grouped: bool = False,
 ) -> AuditEventPageRead:
+    """grouped=True 时按分组键分页，同组事件合并成一行（spec-library-editor 1.6）；否则逐条分页。"""
     conditions = _event_conditions(
         user_id=user_id, task_id=task_id, document_id=document_id, action_id=action_id,
         request_id=request_id, since=since, category=category,
@@ -199,6 +218,8 @@ def page_events(
         )
     if anchor_id is not None:
         conditions.append(OperationEventORM.id <= anchor_id)
+    if grouped:
+        return _page_groups(session, conditions, page=page, page_size=page_size, anchor_id=anchor_id)
     total = session.scalar(
         select(func.count(OperationEventORM.id)).where(*conditions)
     ) or 0
@@ -209,6 +230,84 @@ def page_events(
     ).all()
     return AuditEventPageRead(
         items=_read_rows(session, list(rows)),
+        page=page,
+        page_size=page_size,
+        total=total,
+        total_pages=(total + page_size - 1) // page_size,
+        anchor_id=anchor_id,
+    )
+
+
+def _group_expr():
+    """没有分组键的事件各自成组：用自己的 id 作键（数字字符串，不会与 UUID 冲突）。"""
+    return func.coalesce(OperationEventORM.group_key, cast(OperationEventORM.id, String))
+
+
+def _group_summary(key: str, events: list[OperationEventORM]) -> AuditGroupRead | None:
+    """events 按 id 升序；只有一条时不需要汇总。"""
+    if len(events) < 2:
+        return None
+    changed: list[str] = []
+    operation = None
+    for event in events:
+        details = event.details or {}
+        for field in details.get("changed") or []:
+            if field not in changed:
+                changed.append(field)
+        operation = operation or details.get("operation")
+    return AuditGroupRead(
+        key=key,
+        size=len(events),
+        first_at=datetime.fromtimestamp(events[0].created_at, timezone.utc),
+        document_count=len({event.document_id for event in events if event.document_id is not None}),
+        operation=operation,
+        has_created=any(event.event_type == "document_created" for event in events),
+        before=(events[0].details or {}).get("before"),
+        changed=changed,
+    )
+
+
+def _representative(events: list[OperationEventORM]) -> OperationEventORM:
+    """合并行用哪一条事件代表整组（events 按 id 升序）。
+
+    移动笔记时先写被移动的笔记、再写跟着改分类的子孙，代表取最早一条，标题和"从哪里移到哪里"才是被移动的那篇；
+    其他组取最新一条：编辑会话的最终标题和字数，删除时上移的组里最后写入的是删除事件。
+    """
+    if (events[0].details or {}).get("operation") == "move":
+        return events[0]
+    return events[-1]
+
+
+def _page_groups(
+    session: Session, conditions: list, *, page: int, page_size: int, anchor_id: int | None
+) -> AuditEventPageRead:
+    key = _group_expr().label("key")
+    groups = (
+        select(key, func.max(OperationEventORM.id).label("last_id"))
+        .where(*conditions)
+        .group_by(key)
+        .subquery()
+    )
+    total = session.scalar(select(func.count()).select_from(groups)) or 0
+    page_keys = [
+        row.key for row in session.execute(
+            select(groups.c.key).order_by(groups.c.last_id.desc())
+            .offset((page - 1) * page_size).limit(page_size)
+        )
+    ]
+    by_key: dict[str, list[OperationEventORM]] = {k: [] for k in page_keys}
+    if page_keys:
+        rows = session.scalars(
+            select(OperationEventORM).where(*conditions, _group_expr().in_(page_keys))
+            .order_by(OperationEventORM.id)
+        ).all()
+        for row in rows:
+            by_key[row.group_key or str(row.id)].append(row)
+    items = _read_rows(session, [_representative(by_key[k]) for k in page_keys])
+    for item, k in zip(items, page_keys):
+        item.group = _group_summary(k, by_key[k])
+    return AuditEventPageRead(
+        items=items,
         page=page,
         page_size=page_size,
         total=total,

@@ -19,6 +19,11 @@ class DocumentORM(Base):
     content: Mapped[str] = mapped_column(Text, nullable=False)
     content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     version: Mapped[int] = mapped_column(nullable=False, default=1)
+    # 父笔记（资料库改版 PRD D12）：子笔记的分类始终与父笔记相同；同一用户、不成环、层数上限由服务层校验。
+    # ON DELETE SET NULL 只是兜底，删除时子笔记的去向由服务层先处理（PRD D14）。
+    parent_id: Mapped[int | None] = mapped_column(
+        ForeignKey("documents.id", ondelete="SET NULL", name="fk_documents_parent_id"), nullable=True
+    )
     # 由服务层用 now_utc() 写入，不用数据库默认值，便于测试固定时钟。
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
@@ -28,8 +33,10 @@ class DocumentORM(Base):
         CheckConstraint(
             "category IS NULL OR char_length(btrim(category)) > 0", name="ck_documents_category_not_blank"
         ),
+        CheckConstraint("parent_id IS NULL OR parent_id <> id", name="ck_documents_parent_not_self"),
         Index("ix_documents_user_id_updated_at_id", "user_id", "updated_at", "id"),
         Index("ix_documents_user_id_category", "user_id", "category"),
+        Index("ix_documents_user_id_parent_id", "user_id", "parent_id"),
         Index(
             "ix_documents_title_trgm", "title",
             postgresql_using="gin", postgresql_ops={"title": "gin_trgm_ops"},

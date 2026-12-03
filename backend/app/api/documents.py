@@ -1,6 +1,6 @@
 """资料库接口（spec 2.8）。
 
-静态路径（/search、/categories、/images）必须声明在 /{document_id} 之前：FastAPI 按声明顺序匹配，
+静态路径（/search、/categories/rename、/tree、/images）必须声明在 /{document_id} 之前：FastAPI 按声明顺序匹配，
 "/documents/search" 如果先匹配到 /{document_id}，会因为 "search" 不是整数直接返回 422。
 """
 
@@ -11,12 +11,13 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, R
 from backend.app.api.deps import CurrentUserId, DbSession
 from backend.app.config.settings import IMAGE_MAX_BYTES
 from backend.app.schemas.document import (
-    DocumentCategory,
+    CategoryRename,
+    DocumentChanges,
     DocumentCreate,
-    DocumentListPage,
     DocumentRead,
     DocumentSearchGroup,
     DocumentSummary,
+    DocumentTreeItem,
     DocumentUpdate,
     ImageRead,
 )
@@ -63,9 +64,14 @@ def search_documents(
     return list(groups.values())
 
 
-@router.get("/categories", response_model=list[DocumentCategory])
-def list_categories(session: DbSession, user_id: CurrentUserId) -> list[DocumentCategory]:
-    return document_service.list_categories(session, user_id=user_id)
+@router.post("/categories/rename", response_model=DocumentChanges)
+def rename_category(data: CategoryRename, session: DbSession, user_id: CurrentUserId) -> DocumentChanges:
+    return document_service.rename_category(session, data, user_id=user_id)
+
+
+@router.get("/tree", response_model=list[DocumentTreeItem])
+def list_tree(session: DbSession, user_id: CurrentUserId) -> list[DocumentTreeItem]:
+    return document_service.list_tree(session, user_id=user_id)
 
 
 @router.post("/images", response_model=ImageRead, status_code=status.HTTP_201_CREATED)
@@ -90,27 +96,17 @@ def get_image(public_id: str, session: DbSession, user_id: CurrentUserId) -> Res
     })
 
 
-@router.get("", response_model=DocumentListPage)
-def list_documents(
-    session: DbSession,
-    user_id: CurrentUserId,
-    category: str | None = Query(default=None, max_length=30),
-    before_id: int | None = Query(default=None, gt=0),
-    limit: int = Query(default=30, ge=1, le=50),
-) -> DocumentListPage:
-    return document_service.list_documents(
-        session, user_id=user_id, category=category, before_id=before_id, limit=limit
-    )
-
-
 @router.post("", response_model=DocumentSummary, status_code=status.HTTP_201_CREATED)
 def create_document(
     data: DocumentCreate,
     session: DbSession,
     user_id: CurrentUserId,
     idempotency_key: UUID = Header(alias="Idempotency-Key"),
+    edit_session: UUID | None = Header(default=None, alias="X-Edit-Session"),
 ) -> DocumentSummary:
-    return document_service.create_document(session, data, str(idempotency_key), user_id=user_id)
+    return document_service.create_document(
+        session, data, str(idempotency_key), user_id=user_id, edit_session=_session_key(edit_session),
+    )
 
 
 @router.get("/{document_id}", response_model=DocumentRead)
@@ -125,16 +121,24 @@ def update_document(
     session: DbSession,
     user_id: CurrentUserId,
     expected_version: int = Header(alias="If-Match", gt=0),
+    edit_session: UUID | None = Header(default=None, alias="X-Edit-Session"),
 ) -> DocumentRead:
-    return document_service.update_document(session, document_id, data, expected_version, user_id=user_id)
+    return document_service.update_document(
+        session, document_id, data, expected_version, user_id=user_id, edit_session=_session_key(edit_session),
+    )
 
 
-@router.delete("/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/{document_id}", response_model=DocumentChanges)
 def delete_document(
     document_id: int,
     session: DbSession,
     user_id: CurrentUserId,
     expected_version: int = Header(alias="If-Match", gt=0),
-) -> Response:
-    document_service.delete_document(session, document_id, expected_version, user_id=user_id)
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+) -> DocumentChanges:
+    """返回上移一级的子笔记（spec-library-editor 1.4），不再是 204。"""
+    return document_service.delete_document(session, document_id, expected_version, user_id=user_id)
+
+
+def _session_key(edit_session: UUID | None) -> str | None:
+    """编辑会话 ID 只用于审计合并显示，不参与权限判断（资料库改版 PRD 第 9 节）。"""
+    return str(edit_session) if edit_session is not None else None

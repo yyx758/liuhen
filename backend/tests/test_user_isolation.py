@@ -167,10 +167,8 @@ class UserIsolationTests(unittest.TestCase):
         ).status_code, 404)
         self.assertEqual(self.client.delete(f"/documents/{document.id}", headers={"If-Match": "1"}).status_code, 404)
         self.assertEqual(self.client.get(image.url).status_code, 404)
-        self.assertEqual(self.client.get("/documents").json()["items"], [])
-        self.assertEqual(self.client.get("/documents/categories").json(), [])
+        self.assertEqual(self.client.get("/documents/tree").json(), [])
         self.assertEqual(self.client.get("/documents/search", params={"q": "看门狗"}).json(), [])
-        self.assertEqual(self.client.get("/documents", params={"before_id": document.id}).status_code, 422)
 
         # B 写一篇链接到 A 的笔记标题的文档：互链解析不到 A 的文档。
         created = self.client.post("/documents", headers={"Idempotency-Key": str(uuid4())},

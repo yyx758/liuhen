@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import delete, exists, func, select, tuple_, update
+from sqlalchemy import delete, exists, func, select, update
 from sqlalchemy.orm import Session, undefer
 
 from backend.app.models.document import DocumentChunkORM, DocumentImageORM, DocumentORM
@@ -30,6 +30,19 @@ class OutlineSection:
 class DocumentTitle:
     id: int
     title: str
+    updated_at: datetime
+
+
+@dataclass(frozen=True)
+class DocumentNode:
+    """目录与父子关系计算用的元数据，不含正文。"""
+
+    id: int
+    title: str
+    category: str | None
+    parent_id: int | None
+    version: int
+    created_at: datetime
     updated_at: datetime
 
 
@@ -64,41 +77,52 @@ def list_documents(
     user_id: int,
     category: str | None = None,
     title_contains: str | None = None,
-    before: tuple[datetime, int] | None = None,
     limit: int = 30,
 ) -> list[DocumentORM]:
-    """按 (updated_at, id) 倒序的游标分页；before 是上一页最后一条的 (updated_at, id)。
-
-    title_contains 忽略大小写、按字面匹配（%、_ 已转义）。
-    """
+    """按 (updated_at, id) 倒序（Agent 的 list_documents 工具用）。title_contains 忽略大小写、按字面匹配（%、_ 已转义）。"""
     stmt = select(DocumentORM).where(DocumentORM.user_id == user_id)
     if category is not None:
         stmt = stmt.where(DocumentORM.category == category)
     if title_contains:
         stmt = stmt.where(DocumentORM.title.ilike(like_pattern(title_contains), escape="\\"))
-    if before is not None:
-        stmt = stmt.where(tuple_(DocumentORM.updated_at, DocumentORM.id) < tuple_(*before))
     stmt = stmt.order_by(DocumentORM.updated_at.desc(), DocumentORM.id.desc()).limit(limit)
     return list(session.scalars(stmt).all())
 
 
-def count_documents(session: Session, *, user_id: int, category: str | None = None) -> int:
-    stmt = select(func.count()).select_from(DocumentORM).where(DocumentORM.user_id == user_id)
-    if category is not None:
-        stmt = stmt.where(DocumentORM.category == category)
-    return session.scalar(stmt) or 0
-
-
-def list_categories(session: Session, *, user_id: int) -> list[tuple[str, int]]:
-    """已用过的分类及篇数，篇数多的在前；没有分类的文档不计入。"""
-    count = func.count().label("count")
+def list_tree(session: Session, *, user_id: int) -> list[DocumentNode]:
+    """本人全部文档的元数据，按创建顺序；只查这几列，不加载正文（最多 500 篇，正文可能很大）。"""
     stmt = (
-        select(DocumentORM.category, count)
-        .where(DocumentORM.user_id == user_id, DocumentORM.category.is_not(None))
-        .group_by(DocumentORM.category)
-        .order_by(count.desc(), DocumentORM.category)
+        select(
+            DocumentORM.id, DocumentORM.title, DocumentORM.category, DocumentORM.parent_id,
+            DocumentORM.version, DocumentORM.created_at, DocumentORM.updated_at,
+        )
+        .where(DocumentORM.user_id == user_id)
+        .order_by(DocumentORM.created_at, DocumentORM.id)
     )
-    return [(category, total) for category, total in session.execute(stmt)]
+    return [DocumentNode(*row) for row in session.execute(stmt)]
+
+
+def get_children(session: Session, parent_id: int, *, user_id: int) -> list[DocumentORM]:
+    stmt = (
+        select(DocumentORM)
+        .where(DocumentORM.parent_id == parent_id, DocumentORM.user_id == user_id)
+        .order_by(DocumentORM.created_at, DocumentORM.id)
+    )
+    return list(session.scalars(stmt).all())
+
+
+def list_by_category(session: Session, category: str, *, user_id: int) -> list[DocumentORM]:
+    stmt = (
+        select(DocumentORM)
+        .where(DocumentORM.category == category, DocumentORM.user_id == user_id)
+        .order_by(DocumentORM.id)
+    )
+    return list(session.scalars(stmt).all())
+
+
+def count_documents(session: Session, *, user_id: int) -> int:
+    stmt = select(func.count()).select_from(DocumentORM).where(DocumentORM.user_id == user_id)
+    return session.scalar(stmt) or 0
 
 
 def update_if_version(

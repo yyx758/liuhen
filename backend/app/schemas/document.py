@@ -39,6 +39,7 @@ class DocumentCreate(BaseModel):
     title: str = Field(description="标题，1–100 字")
     category: str | None = Field(default=None, description="分类，≤ 30 字；空字符串表示没有分类")
     content: str = Field(default="", description="Markdown 正文")
+    parent_id: int | None = Field(default=None, gt=0, description="父笔记；指定时分类取父笔记的分类")
 
     @field_validator("title")
     @classmethod
@@ -57,13 +58,15 @@ class DocumentCreate(BaseModel):
 
 
 class DocumentUpdate(BaseModel):
-    """未提供的字段保持不变；category 显式传 null 或空字符串表示清空分类。"""
+    """未提供的字段保持不变；category 显式传 null 或空字符串表示清空分类；
+    parent_id 显式传 null 表示移到分类顶层（spec-library-editor 1.4）。"""
 
     model_config = ConfigDict(extra="forbid")
 
     title: str | None = None
     category: str | None = None
     content: str | None = None
+    parent_id: int | None = Field(default=None, gt=0)
 
     @field_validator("title")
     @classmethod
@@ -95,11 +98,46 @@ class DocumentSummary(BaseModel):
     id: int
     title: str
     category: str | None
+    # 默认值兼容改版前存下的幂等回放快照（document_create_requests.result_snapshot 里没有这个字段）。
+    parent_id: int | None = None
     excerpt: str
     content_chars: int
     version: int
     created_at: datetime
     updated_at: datetime
+
+
+class DocumentTreeItem(BaseModel):
+    """目录用的元数据（spec-library-editor 1.3），不含正文。"""
+
+    id: int
+    title: str
+    category: str | None
+    parent_id: int | None
+    version: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class DocumentChanges(BaseModel):
+    """一次请求里被连带修改的其他笔记：子树改分类、删除时上移、重命名分类。"""
+
+    related: list[DocumentTreeItem]
+
+
+class CategoryRename(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    old_name: str
+    new_name: str
+
+    @field_validator("old_name", "new_name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        cleaned = _clean_category(value)
+        if cleaned is None:
+            raise ValueError("分类名称不能为空")
+        return cleaned
 
 
 class OutlineItem(BaseModel):
@@ -119,17 +157,7 @@ class DocumentRead(DocumentSummary):
     content: str
     outline: list[OutlineItem]
     links: list[DocumentLinkRead]
-
-
-class DocumentListPage(BaseModel):
-    items: list[DocumentSummary]
-    next_before_id: int | None
-    total: int = Field(description="符合筛选条件的总篇数")
-
-
-class DocumentCategory(BaseModel):
-    name: str
-    count: int
+    related: list[DocumentTreeItem] = Field(default=[], description="PATCH 时被连带修改的子孙笔记")
 
 
 class SearchHit(BaseModel):

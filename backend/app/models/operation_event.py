@@ -23,6 +23,8 @@ class OperationEventORM(Base):
     to_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
     reason: Mapped[str | None] = mapped_column(nullable=True)
     details: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    # 留痕页合并显示用的分组键（资料库改版 PRD D18）：编辑会话 ID，或一次改到多篇笔记的操作 ID；其他事件为空。
+    group_key: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_at: Mapped[int] = mapped_column(nullable=False)
 
     __table_args__ = (
@@ -41,4 +43,5 @@ class OperationEventORM(Base):
         Index("ix_operation_events_action_id_id", "action_id", "id"),
         Index("ix_operation_events_request_id", "request_id"),
         Index("ix_operation_events_user_id_id", "user_id", "id"),
+        Index("ix_operation_events_user_id_group_key", "user_id", "group_key"),
     )

@@ -62,19 +62,9 @@ class DocumentsApiTests(unittest.TestCase):
         stale = self.client.patch(f"/documents/{created['id']}", headers={"If-Match": "1"}, json={"title": "x"})
         self.assertEqual(stale.status_code, 409)
 
-        self.assertEqual(self.client.delete(f"/documents/{created['id']}", headers={"If-Match": "2"}).status_code, 204)
+        deleted = self.client.delete(f"/documents/{created['id']}", headers={"If-Match": "2"})
+        self.assertEqual((deleted.status_code, deleted.json()), (200, {"related": []}))
         self.assertEqual(self.client.get(f"/documents/{created['id']}").status_code, 404)
-
-    def test_list_and_categories(self) -> None:
-        first = self.create("一", category="学习")
-        second = self.create("二")
-        page = self.client.get("/documents", params={"limit": 1}).json()
-        self.assertEqual(([d["id"] for d in page["items"]], page["next_before_id"]), ([second["id"]], second["id"]))
-        self.assertEqual(page["total"], 2)
-        self.assertEqual(self.client.get("/documents", params={"category": "学习"}).json()["total"], 1)
-        rest = self.client.get("/documents", params={"before_id": second["id"]}).json()
-        self.assertEqual([d["id"] for d in rest["items"]], [first["id"]])
-        self.assertEqual(self.client.get("/documents/categories").json(), [{"name": "学习", "count": 1}])
 
     def test_static_paths_are_not_captured_by_document_id(self) -> None:
         self.create("分布式锁笔记", "看门狗续期")
@@ -83,8 +73,11 @@ class DocumentsApiTests(unittest.TestCase):
         [group] = response.json()
         self.assertEqual(group["document"]["title"], "分布式锁笔记")
         self.assertEqual(group["hits"][0]["matched_queries"], ["看门狗"])
-        self.assertEqual(self.client.get("/documents/categories").status_code, 200)
+        self.assertEqual(self.client.get("/documents/tree").status_code, 200)
         self.assertEqual(self.client.get("/documents/images/" + "0" * 32).status_code, 404)
+        # 旧的列表和分类接口已删除，目录统一走 /documents/tree（spec-library-editor 4.2）
+        self.assertEqual(self.client.get("/documents").status_code, 405)
+        self.assertEqual(self.client.get("/documents/categories").status_code, 422)
         self.assertEqual(self.client.get("/documents/not-a-number").status_code, 422)
 
     def test_search_groups_hits_by_document_and_validates_queries(self) -> None:
@@ -146,7 +139,7 @@ class DocumentsApiTests(unittest.TestCase):
                 )
                 self.assertEqual(allowed.status_code, 201)
             # 读取是安全方法，不校验 Origin（<img> 标签加载图片不会带 Origin）。
-            self.assertEqual(self.client.get("/documents/categories").status_code, 200)
+            self.assertEqual(self.client.get("/documents/tree").status_code, 200)
         finally:
             self.client.cookies.clear()
 

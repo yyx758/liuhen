@@ -154,19 +154,26 @@ parser.renderer.rules.wikilink = (tokens, index, _options, rawEnv) => {
   return docLinkHtml(env, parseWikiTarget(target!), alias.join('|') || target!)
 }
 
+export const isExternalImage = (src: string) => /^https?:\/\//i.test(src)
+
+/**
+ * 图片怎么显示：站内图片返回 null（照常加载），其余返回占位文字。阅读页和编辑器的图片视图共用。
+ * 外链图片不自动加载，避免把访问记录泄露给第三方（D25）；本地路径的图片没有上传，显示文件名。
+ */
+export function imagePlaceholder(src: string, alt: string): string | null {
+  if (SITE_IMAGE.test(src)) return null
+  if (isExternalImage(src)) return `外部图片：${alt || src}`
+  return `图片未上传：${safeDecode(src.split(/[/\\]/).pop() || src)}`
+}
+
 parser.renderer.rules.image = (tokens, index, options, env, renderer) => {
   const token = tokens[index]!
   const src = String(token.attrGet('src') ?? '')
   const alt = renderer.renderInlineAsText(token.children || [], options, env)
-  if (SITE_IMAGE.test(src)) {
-    return `<img src="${escape(imageUrl(src))}" alt="${escape(alt)}" loading="lazy">`
-  }
-  if (/^https?:\/\//i.test(src)) {
-    // 外链图片不自动加载，避免把访问记录泄露给第三方（D25）。
-    return `<a href="${escape(src)}" target="_blank" rel="noopener noreferrer">外部图片：${escape(alt || src)}</a>`
-  }
-  const name = safeDecode(src.split(/[/\\]/).pop() || src)
-  return `<span class="image-missing">图片未上传：${escape(name)}</span>`
+  const placeholder = imagePlaceholder(src, alt)
+  if (placeholder === null) return `<img src="${escape(imageUrl(src))}" alt="${escape(alt)}" loading="lazy">`
+  if (isExternalImage(src)) return `<a href="${escape(src)}" target="_blank" rel="noopener noreferrer">${escape(placeholder)}</a>`
+  return `<span class="image-missing">${escape(placeholder)}</span>`
 }
 
 // 指向 .md 的相对链接按互链渲染；其余链接新标签页打开。

@@ -1,0 +1,168 @@
+/*
+ * 资料库编辑态样式（spec-library-editor 3.4）。正文沿用阅读态 .document-body 的规则（两种状态同一套正文样式，PRD D8），
+ * 这里只补编辑态特有的部分：ProseMirror 基础规则、互链 / 原文块 / 图片节点、代码块与表格组件、浮层。
+ * 只在第一次进入编辑态时随编辑器一起加载。
+ */
+
+/* ---------- ProseMirror 基础规则（摘自 prosemirror-view、prosemirror-tables 自带样式） ---------- */
+.lib-editor .ProseMirror{position:relative;word-wrap:break-word;white-space:pre-wrap;white-space:break-spaces;font-variant-ligatures:none;outline:0;min-height:260px;caret-color:var(--blue)}
+.lib-editor .ProseMirror li{position:relative}
+.lib-editor .ProseMirror-hideselection *::selection{background:transparent}
+.lib-editor .ProseMirror-hideselection{caret-color:transparent}
+.lib-editor .ProseMirror [draggable][contenteditable=false]{user-select:text}
+.lib-editor .ProseMirror-selectednode{outline:2px solid #9fb0ee;outline-offset:2px;border-radius:3px}
+.lib-editor img.ProseMirror-separator{display:inline!important;border:none!important;margin:0!important}
+.lib-editor .ProseMirror .tableWrapper{overflow-x:auto}
+.lib-editor .ProseMirror td,.lib-editor .ProseMirror th{vertical-align:top;box-sizing:border-box;position:relative}
+.lib-editor .ProseMirror .selectedCell::after{z-index:2;position:absolute;content:'';inset:0;background:rgba(45,75,224,.1);pointer-events:none}
+
+/* ---------- 正文微调 ---------- */
+.lib-editor .ProseMirror>:first-child{margin-top:0}
+.lib-editor li>p{margin:0}
+.lib-editor blockquote p{margin:.2em 0}
+.lib-editor a{cursor:text}
+.lib-editor .md-empty-doc::before,.lib-editor .ProseMirror-focused .md-empty-line::before{content:attr(data-placeholder);color:#b8c1cf;position:absolute;pointer-events:none}
+
+/* 互链：与阅读态的链接一致；目录里找不到的显示为灰色虚线 */
+.lib-editor .md-wiki{color:var(--blue);text-decoration:underline;text-underline-offset:3px;cursor:pointer;border-radius:3px;white-space:nowrap}
+.lib-editor .md-wiki.unresolved{color:var(--sub);text-decoration:underline dashed #9aa6c4}
+.lib-editor .md-wiki.selected{background:var(--blue-soft)}
+/* 原始 HTML：灰底等宽的原文块，点击修改 */
+.lib-editor .md-raw{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.86em;background:#f1f4f9;color:#54617a;border:1px dashed #d5dde9;border-radius:4px;padding:1px 5px;cursor:pointer;white-space:pre-wrap}
+.lib-editor .md-raw:hover,.lib-editor .md-raw.selected{border-color:#9fb0ee;color:var(--ink)}
+/* front matter："文档属性"块 */
+.lib-editor pre.md-frontmatter{position:relative;background:#f1f4f9;color:#54617a;border:0;border-radius:8px;padding:30px 16px 12px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12.5px;line-height:1.7;white-space:pre-wrap}
+.lib-editor pre.md-frontmatter::before{content:attr(data-label);position:absolute;top:8px;left:16px;font-size:11px;font-weight:650;color:#8995a9;font-family:inherit}
+
+/* 图片：下方是说明输入框（就是 alt） */
+.lib-editor .md-image{display:inline-flex;flex-direction:column;max-width:100%;vertical-align:top;position:relative;margin:.35em 0}
+.lib-editor .md-image img{display:block;max-width:100%;height:auto;border-radius:6px;margin:0;transition:opacity .2s,filter .2s}
+.lib-editor .md-image.selected img{outline:2px solid var(--blue);outline-offset:2px}
+.lib-editor .md-image .image-missing{display:none;align-self:flex-start}
+.lib-editor .md-image.external img,.lib-editor .md-image.broken img{display:none}
+.lib-editor .md-image.external .image-missing,.lib-editor .md-image.broken .image-missing{display:inline-block}
+.lib-editor .md-image.selected .image-missing{outline:2px solid var(--blue);outline-offset:2px}
+.lib-editor .md-image.uploading img{opacity:.45;filter:saturate(.4)}
+.lib-editor .md-image.uploading::after{content:"上传中…";position:absolute;left:50%;top:40%;transform:translate(-50%,-50%);background:rgba(20,33,61,.82);color:#fff;font-size:12px;padding:6px 12px;border-radius:99px;white-space:nowrap}
+.lib-editor .md-image-caption{border:0;border-bottom:1px solid transparent;background:transparent;font-size:12.5px;color:var(--sub);padding:4px 2px;margin-top:4px;outline:0;min-width:288px;max-width:100%;width:100%}
+.lib-editor .md-image-caption::placeholder{color:#b8c1cf}
+.lib-editor .md-image-caption:focus{border-bottom-color:#c9d3f3}
+
+/* ---------- 代码块（语雀式浅色，PRD 5.5） ---------- */
+.lib-editor .milkdown-code-block{display:block;position:relative;margin:.9em 0 1.1em;background:#fafbfc;border:1px solid #e6e9ef;border-radius:8px}
+.lib-editor .milkdown-code-block.selected{border-color:#9fb0ee}
+.lib-editor .milkdown-code-block .hidden{display:none!important}
+.lib-editor .milkdown-code-block button{border:0;font:inherit;cursor:pointer}
+.lib-editor .milkdown-code-block svg{fill:none;stroke:currentColor}
+.lib-editor .milkdown-code-block .milkdown-code-block-placeholder{margin:0;padding:10px 16px;background:transparent;border:0;color:#262c3a;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:13px;line-height:1.7;white-space:pre-wrap;word-break:break-all}
+.lib-editor .milkdown-code-block .tools{display:flex;justify-content:space-between;align-items:center;background:#f4f6f9;border-bottom:1px solid #e6e9ef;border-radius:8px 8px 0 0;padding:4px 8px 4px 6px;min-height:36px}
+.lib-editor .milkdown-code-block .tools .language-button{display:flex;align-items:center;gap:4px;background:transparent;color:#3a4863;font-size:12.5px;font-weight:550;padding:4px 6px 4px 10px;border-radius:6px;line-height:16px}
+.lib-editor .milkdown-code-block .tools .language-button:hover{background:#e8ecf3}
+.lib-editor .milkdown-code-block .tools .language-button .expand-icon{display:flex;width:16px;height:16px;align-items:center;justify-content:center;color:#8995a9;transition:transform .2s}
+.lib-editor .milkdown-code-block .tools .language-button .expand-icon svg{width:14px;height:14px}
+.lib-editor .milkdown-code-block .tools .language-button[data-expanded='true'] .expand-icon{transform:rotate(180deg)}
+.lib-editor .milkdown-code-block .tools .tools-button-group{display:flex;gap:2px}
+.lib-editor .milkdown-code-block .tools .tools-button-group button{display:flex;align-items:center;gap:4px;background:transparent;border-radius:6px;color:#65718a;font-weight:550;font-size:12px;padding:4px 10px;line-height:16px}
+.lib-editor .milkdown-code-block .tools .tools-button-group button:hover{background:#e8ecf3;color:var(--ink)}
+.lib-editor .milkdown-code-block .tools .tools-button-group button svg{width:14px;height:14px}
+.lib-editor .milkdown-code-block .language-picker{padding-top:6px;width:max-content;position:absolute;z-index:40}
+.lib-editor .milkdown-code-block .list-wrapper{background:#fff;border:1px solid #e1e7f0;border-radius:10px;box-shadow:0 12px 32px rgba(15,29,58,.14);width:240px;padding-top:10px}
+.lib-editor .milkdown-code-block .search-box{display:flex;align-items:center;gap:8px;margin:0 10px 8px;padding:6px 10px;border:1px solid #d5dde9;border-radius:6px}
+.lib-editor .milkdown-code-block .search-box:has(input:focus){border-color:#9fb0ee;box-shadow:0 0 0 3px rgba(45,75,224,.1)}
+.lib-editor .milkdown-code-block .search-box .search-icon{display:none}
+.lib-editor .milkdown-code-block .search-box .search-input{width:100%;border:0;outline:0;background:transparent;font-size:13px;color:var(--ink)}
+.lib-editor .milkdown-code-block .search-box .clear-icon{display:flex;cursor:pointer;width:18px;height:18px;color:#8995a9}
+.lib-editor .milkdown-code-block .search-box .clear-icon svg{width:16px;height:16px}
+.lib-editor .milkdown-code-block .language-list{height:min(360px,50vh);overflow-y:auto;overscroll-behavior:contain;margin:0;padding:0 0 6px}
+.lib-editor .milkdown-code-block .language-list-item{cursor:pointer;margin:0;display:flex;align-items:center;gap:8px;padding:5px 18px;font-size:13px;line-height:20px;color:var(--ink)}
+.lib-editor .milkdown-code-block .language-list-item:hover,.lib-editor .milkdown-code-block .language-list-item:focus-visible{background:#eef2fb;outline:0}
+.lib-editor .milkdown-code-block .language-list-item .leading,.lib-editor .milkdown-code-block .language-list-item .leading svg{width:16px;height:16px;color:var(--blue)}
+.lib-editor .milkdown-code-block .language-list-item.no-result{cursor:default;opacity:.6}
+.lib-editor .milkdown-code-block .language-list-item.no-result:hover{background:transparent}
+.lib-editor .milkdown-code-block .cm-editor{background:#fafbfc;font-size:13px;border-radius:0 0 8px 8px;outline:none!important}
+.lib-editor .milkdown-code-block .cm-scroller{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;line-height:1.7}
+.lib-editor .milkdown-code-block .cm-gutters{background:#fafbfc;border-right:0;color:#a2abba}
+.lib-editor .milkdown-code-block .cm-activeLine,.lib-editor .milkdown-code-block .cm-activeLineGutter{background:#f1f4f9}
+.lib-editor .milkdown-code-block .cm-editor:not(.cm-focused) .cm-activeLine,.lib-editor .milkdown-code-block .cm-editor:not(.cm-focused) .cm-activeLineGutter{background:transparent}
+.lib-editor .milkdown-code-block .cm-selectionBackground,.lib-editor .milkdown-code-block .cm-focused .cm-selectionBackground{background:#cdd7ff!important}
+.lib-editor .milkdown-code-block .cm-panels{background:#f4f6f9;border-color:#e6e9ef;font-size:12.5px}
+.lib-editor .milkdown-code-block .cm-panel input,.lib-editor .milkdown-code-block .cm-panel button{font:inherit;font-size:12px;border:1px solid #d5dde9;border-radius:5px;background:#fff;padding:2px 6px}
+
+/* ---------- 表格（Milkdown 表格组件：行列手柄、两行 / 两列之间的"+"） ---------- */
+.lib-editor .milkdown-table-block{display:block;position:relative;margin:.6em 0 1em;padding:18px 0 18px 18px}
+.lib-editor .milkdown-table-block table{border-collapse:collapse;margin:0;font-size:13.5px;line-height:1.65;display:table;width:auto;min-width:50%}
+.lib-editor .milkdown-table-block th,.lib-editor .milkdown-table-block td{border:1px solid #dce3ee;padding:6px 12px;text-align:left;min-width:84px}
+.lib-editor .milkdown-table-block th{background:#f1f4f9;font-weight:650}
+.lib-editor .milkdown-table-block th p,.lib-editor .milkdown-table-block td p{margin:0}
+.lib-editor .milkdown-table-block th:has(.ProseMirror-selectednode),.lib-editor .milkdown-table-block td:has(.ProseMirror-selectednode){outline:1px solid var(--blue);outline-offset:-1px}
+.lib-editor .milkdown-table-block .ProseMirror-selectednode{outline:0}
+.lib-editor .milkdown-table-block svg{fill:none!important;stroke:currentColor}
+.lib-editor .milkdown-table-block button{border:0;background:transparent;color:#3a4863;cursor:pointer}
+.lib-editor .milkdown-table-block .handle{position:absolute;font-size:13px;transition:opacity .2s}
+.lib-editor .milkdown-table-block .handle[data-show='false']{opacity:0}
+.lib-editor .milkdown-table-block .cell-handle{z-index:50;left:-999px;top:-999px;cursor:grab;background:#fff;border:1px solid #dfe5ee;color:#65718a;border-radius:100px;box-shadow:0 2px 8px rgba(20,33,61,.12);display:grid;place-items:center}
+.lib-editor .milkdown-table-block .cell-handle:hover{background:#eef1f6}
+.lib-editor .milkdown-table-block .cell-handle[data-role='col-drag-handle']{transform:translateY(50%);padding:0 6px;width:28px;height:16px}
+.lib-editor .milkdown-table-block .cell-handle[data-role='row-drag-handle']{transform:translateX(50%);padding:6px 0;width:16px;height:28px}
+.lib-editor .milkdown-table-block .cell-handle svg{width:16px;height:16px}
+.lib-editor .milkdown-table-block .cell-handle .button-group{position:absolute;transform:translateX(-50%);left:50%;top:-46px;display:flex;gap:2px;padding:2px;background:#fff;border:1px solid #e1e7f0;border-radius:8px;box-shadow:0 8px 24px rgba(15,29,58,.14);cursor:default}
+.lib-editor .milkdown-table-block .cell-handle .button-group::after{content:'';position:absolute;bottom:-8px;height:8px;width:100%;background:transparent}
+.lib-editor .milkdown-table-block .cell-handle .button-group[data-show='false']{display:none}
+.lib-editor .milkdown-table-block .cell-handle .button-group button{display:flex;align-items:center;justify-content:center;margin:2px;padding:5px;border-radius:6px}
+.lib-editor .milkdown-table-block .cell-handle .button-group button:hover{background:#eef1f6;color:var(--ink)}
+.lib-editor .milkdown-table-block .line-handle{z-index:20;background:var(--blue)}
+.lib-editor .milkdown-table-block .line-handle[data-role='x-line-drag-handle']{height:2px}
+.lib-editor .milkdown-table-block .line-handle[data-role='y-line-drag-handle']{width:2px}
+.lib-editor .milkdown-table-block .line-handle .add-button{position:absolute;display:grid;place-items:center;width:22px;height:22px;padding:0;border-radius:50%;background:#fff;border:1.5px solid var(--blue);color:var(--blue);box-shadow:0 2px 8px rgba(45,75,224,.25)}
+.lib-editor .milkdown-table-block .line-handle[data-role='x-line-drag-handle'] .add-button{transform:translate(-50%,-50%)}
+.lib-editor .milkdown-table-block .line-handle[data-role='y-line-drag-handle'] .add-button{transform:translate(-50%,-50%)}
+.lib-editor .milkdown-table-block .line-handle .add-button:hover{background:var(--blue);color:#fff}
+.lib-editor .milkdown-table-block .line-handle .add-button svg{width:14px;height:14px}
+.lib-editor .milkdown-table-block .line-handle[data-display-type='indicator'] .add-button{display:none}
+.lib-editor .milkdown-table-block .drag-preview{position:absolute;z-index:100;display:flex;flex-direction:column;background:#fff;opacity:.5;outline:1px solid var(--blue);outline-offset:-1px}
+.lib-editor .milkdown-table-block .drag-preview[data-show='false']{display:none}
+
+/* ---------- 浮层：插入菜单、互链选择、选区工具栏、链接、块手柄 ---------- */
+.ed-pop{position:fixed;z-index:60;background:#fff;border:1px solid #e1e7f0;border-radius:10px;box-shadow:0 16px 44px rgba(15,29,58,.16),0 2px 6px rgba(15,29,58,.06);padding:5px;min-width:180px;animation:ed-pop .12s ease-out}
+@keyframes ed-pop{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:none}}
+.ed-item{display:flex;align-items:center;gap:10px;width:100%;border:0;background:transparent;padding:6px 8px;border-radius:7px;font-size:13px;text-align:left;color:var(--ink);white-space:nowrap}
+.ed-item.active{background:#eef2fb}
+.ed-item .ed-ic{color:var(--sub);display:grid;place-items:center;width:18px}
+.ed-item .ed-box{width:30px;height:30px;border-radius:7px;background:#f3f5fa;border:1px solid #e3e8f0;display:grid;place-items:center;font-size:12px;font-weight:750;color:#3a4863;flex:none}
+.ed-item.active .ed-box{background:#fff;border-color:#c9d3f3;color:var(--blue)}
+.ed-item .ed-text{display:flex;flex-direction:column;min-width:0;flex:1}
+.ed-item .ed-text span{overflow:hidden;text-overflow:ellipsis}
+.ed-item .ed-text small{font-size:11px;color:#8995a9;margin-top:1px;overflow:hidden;text-overflow:ellipsis}
+.ed-item .ed-md{margin-left:auto;padding-left:14px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11px;color:#8995a9}
+.ed-label{font-size:11px;color:#8995a9;padding:7px 9px 4px}
+.ed-sep{height:1px;background:#edf0f5;margin:5px 4px}
+.ed-empty{font-size:12px;color:#8995a9;padding:10px}
+.ed-slash{width:272px;max-height:min(360px,60vh);overflow:auto}
+.ed-picker{width:300px;max-height:min(380px,60vh);overflow:auto}
+.ed-bubble{position:fixed;z-index:58;display:flex;align-items:center;gap:1px;background:var(--ink);border-radius:8px;padding:4px;box-shadow:0 12px 30px rgba(15,29,58,.3);animation:ed-pop .1s ease-out}
+.ed-bubble button{height:28px;min-width:28px;border:0;background:transparent;color:#dfe6f5;border-radius:5px;padding:0 6px;font-size:13px;display:grid;place-items:center}
+.ed-bubble button:hover{background:rgba(255,255,255,.13);color:#fff}
+.ed-bubble button.on{color:var(--yellow)}
+.ed-bubble .ed-bsep{width:1px;height:16px;background:rgba(255,255,255,.2);margin:0 3px}
+.ed-linkpop{display:flex;flex-direction:column;gap:6px;padding:8px;width:320px}
+.ed-linkpop input,.ed-rawpop textarea{border:1px solid #d5dde9;border-radius:6px;padding:7px 9px;font-size:12.5px;outline:0;width:100%;font-family:inherit}
+.ed-linkpop input:focus,.ed-rawpop textarea:focus{border-color:#9fb0ee;box-shadow:0 0 0 3px rgba(45,75,224,.1)}
+.ed-linkpop .ed-error{font-size:12px;color:var(--red)}
+.ed-row{display:flex;gap:6px;justify-content:flex-end;align-items:center}
+.ed-row .solid,.ed-row .outline,.ed-row .text-btn{min-height:28px;padding:4px 11px;font-size:12px}
+.ed-linkview{display:flex;align-items:center;gap:2px;padding:4px 4px 4px 10px;max-width:440px}
+.ed-linkview .ed-lv-text{font-size:12.5px;color:var(--sub);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:240px;margin-right:4px}
+.ed-linkview .ed-lv-text b{color:var(--ink);font-weight:650}
+.ed-linkview button{display:inline-flex;align-items:center;gap:4px;border:0;background:transparent;color:var(--ink);font-size:12.5px;padding:5px 8px;border-radius:6px;white-space:nowrap}
+.ed-linkview button:hover{background:#eef2fb}
+.ed-rawpop{width:min(460px,90vw);padding:8px;display:flex;flex-direction:column;gap:6px}
+.ed-rawpop textarea{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;min-height:110px;resize:vertical;line-height:1.6}
+.ed-rawpop .ed-note{font-size:11.5px;color:#8995a9;line-height:1.6}
+.ed-handle{position:absolute;display:flex;opacity:0;pointer-events:none;transition:opacity .12s}
+.ed-handle.show{opacity:1;pointer-events:auto}
+.ed-handle button{width:22px;height:24px;border:0;border-radius:5px;background:transparent;color:#a2afc2;display:grid;place-items:center}
+.ed-handle button:hover{background:#eef1f6;color:var(--ink)}
+.ed-notice{position:fixed;z-index:61;left:50%;bottom:28px;transform:translateX(-50%);display:flex;align-items:center;gap:10px;background:var(--ink);color:#fff;font-size:12.5px;border-radius:8px;padding:9px 10px 9px 14px;box-shadow:0 12px 30px rgba(15,29,58,.3);animation:ed-pop .15s ease-out;max-width:min(560px,90vw)}
+.ed-notice button{border:0;background:rgba(255,255,255,.14);color:#fff;border-radius:6px;padding:4px 10px;font-size:12px;white-space:nowrap}
+.ed-notice button:hover{background:rgba(255,255,255,.24)}
+@media(max-width:900px){.ed-handle{display:none}}

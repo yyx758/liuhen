@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { api, type Action, type AuditEvent, type AuditSummary } from '../api'
 import { localParts, proposalChanges } from '../format'
+import { categoryPath, library, loadTree } from '../library'
 import { refresh, state } from '../state'
 
 type Filter = 'all' | 'pending' | 'failed' | 'cancelled' | 'documents'
@@ -33,6 +34,11 @@ const filters: { key: Filter; label: string }[] = [
 ]
 const DOCUMENT_EVENTS = new Set(['document_created', 'document_updated', 'document_deleted'])
 const isDocumentEvent = (event: AuditEvent) => DOCUMENT_EVENTS.has(event.event_type)
+/** 展开一组时最多列出的条数（接口上限）。 */
+const GROUP_LIMIT = 100
+const relatedLoading = ref(false)
+// 移动笔记要显示父笔记的标题：从目录里查
+onMounted(() => { void loadTree() })
 
 const proposalTitleByAction = computed(() => {
   const result = new Map<number, string>()
@@ -62,7 +68,7 @@ const pendingEvents = computed<AuditEvent[]>(() => state.actions.filter(action =
   action_id: action.id, request_id: action.request_id || null,
   conversation_id: null, tool_call_id: null, from_status: null, to_status: 'pending',
   reason: null, details: null, created_at: action.created_at,
-  subject_title: action.before.title,
+  subject_title: action.before.title, group_key: null,
 })))
 const pageCount = computed(() => filter.value === 'pending' ? Math.ceil(pendingEvents.value.length / pageSize) : totalPages.value)
 const recordCount = computed(() => filter.value === 'pending' ? pendingEvents.value.length : totalRecords.value)
@@ -161,18 +167,104 @@ function taskTitle(event: AuditEvent) {
     || state.tasks.find(task => task.id === event.task_id)?.title
     || (event.task_id !== null ? `待办 #${event.task_id}` : `笔记 #${event.document_id}`)
 }
-/** 文档修改事件的改动说明：标题、分类显示前后值，正文只显示字数变化（不保存正文）。 */
-function documentChanges(event: AuditEvent): string[] {
-  if (event.event_type !== 'document_updated') return []
-  const before = (event.details?.before ?? {}) as Record<string, unknown>
-  const after = (event.details?.after ?? {}) as Record<string, unknown>
-  const changed = Array.isArray(event.details?.changed) ? event.details.changed as string[] : []
-  const text = (value: unknown) => typeof value === 'string' && value ? value : '无'
+// ---------- 笔记事件（spec-library-editor 4.1） ----------
+
+/** 审计里的笔记快照（后端 document_service._meta）：标题、分类、父笔记、正文字数，不含正文。 */
+type DocMeta = { title?: string; category?: string | null; parent_id?: number | null; content_chars?: number }
+function metaIn(details: Record<string, unknown> | null | undefined, key: string): DocMeta {
+  const value = details?.[key]
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as DocMeta : {}
+}
+const changedIn = (event: AuditEvent) => Array.isArray(event.details?.changed) ? event.details.changed as string[] : []
+/** 结构操作：move（移动）、reparent_on_delete（删除时子笔记上移）、rename_category（重命名分类）；编辑会话为 null。 */
+function operationOf(event: AuditEvent): string | null {
+  const operation = event.group?.operation ?? event.details?.operation
+  return typeof operation === 'string' ? operation : null
+}
+/** 笔记 ID → 标题：先查目录，再查已加载的记录（删掉的笔记只在记录里有），都没有时显示编号。 */
+const knownTitles = computed(() => {
+  const titles = new Map<number, string>()
+  for (const event of [...related.value, ...auditEvents.value]) {
+    if (event.document_id !== null && event.subject_title && !titles.has(event.document_id)) titles.set(event.document_id, event.subject_title)
+  }
+  return titles
+})
+const noteName = (id: number) => library.items.get(id)?.title ?? knownTitles.value.get(id) ?? `笔记 #${id}`
+const text = (value: unknown) => typeof value === 'string' && value ? value : '无'
+const chars = (value: unknown) => typeof value === 'number' ? value.toLocaleString('zh-CN') : '—'
+const parentText = (id: number | null | undefined) => id == null ? '无' : noteName(id)
+/** 笔记所在位置：分类，或"分类 / 父笔记"。 */
+function place(meta: DocMeta) {
+  const category = meta.category || '未分类'
+  return meta.parent_id == null ? category : `${category} / ${noteName(meta.parent_id)}`
+}
+/** 标题、分类、父笔记显示前后值，正文只显示字数变化（审计不保存正文）。 */
+function changeLines(before: DocMeta, after: DocMeta, changed: string[]): string[] {
   return changed.map(field => field === 'title' ? `标题：${text(before.title)} → ${text(after.title)}`
     : field === 'category' ? `分类：${text(before.category)} → ${text(after.category)}`
-    : field === 'content' ? `正文：${before.content_chars ?? '—'} 字 → ${after.content_chars ?? '—'} 字`
+    : field === 'parent_id' ? `父笔记：${parentText(before.parent_id)} → ${parentText(after.parent_id)}`
+    : field === 'content' ? `正文：${chars(before.content_chars)} 字 → ${chars(after.content_chars)} 字`
     : field)
 }
+/** 单条文档修改事件的改动说明。 */
+function documentChanges(event: AuditEvent): string[] {
+  if (event.event_type !== 'document_updated') return []
+  return changeLines(metaIn(event.details, 'before'), metaIn(event.details, 'after'), changedIn(event))
+}
+function clock(value: string) {
+  return new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Taipei', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(value))
+}
+/** 起止时间：同一天"10:02–10:15"，跨天写日期。 */
+function timeRange(start: string, end: string) {
+  if (localParts(start)?.date !== localParts(end)?.date) return `${eventTime(start)} – ${eventTime(end)}`
+  const [from, to] = [clock(start), clock(end)]
+  return from === to ? from : `${from}–${to}`
+}
+/** 列表里一行的标题：合并的组和结构操作按 spec 4.1 显示，其余沿用逐条的说法。 */
+function headline(event: AuditEvent): string {
+  const title = metaIn(event.details, 'after').title ?? taskTitle(event)
+  const operation = operationOf(event)
+  if (operation === 'move') return `移动笔记「${title}」`
+  if (operation === 'rename_category') return '重命名分类'
+  if (event.group && !operation) return `${event.group.has_created ? '新建' : '编辑'}笔记「${title}」`
+  return description(event)
+}
+/** 标题下面的说明行。 */
+function summaryLines(event: AuditEvent): string[] {
+  const group = event.group
+  const before = metaIn(event.details, 'before')
+  const after = metaIn(event.details, 'after')
+  const others = (group?.document_count ?? 1) - 1
+  switch (operationOf(event)) {
+    case 'move': {
+      // 从编辑态改分类时，同一次保存可能还带着标题、正文的修改
+      const extra = changeLines(before, after, changedIn(event).filter(field => field === 'title' || field === 'content'))
+      return [`从「${place(before)}」到「${place(after)}」${others ? `，连带 ${others} 篇子笔记` : ''}`, ...extra]
+    }
+    case 'reparent_on_delete': return others ? [`${others} 篇子笔记移到上一级`] : []
+    case 'rename_category': return [`「${text(before.category)}」→「${text(after.category)}」，${group?.document_count ?? 1} 篇笔记`]
+  }
+  if (!group) return documentChanges(event)
+  // 编辑会话：前值取组内最早一条的 before，后值取最新一条的 after
+  const parts = [`保存 ${group.size} 次`, timeRange(group.first_at, event.created_at)]
+  if (group.has_created) parts.push(`正文 ${chars(after.content_chars)} 字`)
+  else {
+    const first = (group.before ?? {}) as DocMeta
+    const fields = group.changed.map(field => field === 'title' ? `标题（${text(first.title)} → ${text(after.title)}）`
+      : field === 'category' ? `分类（${text(first.category)} → ${text(after.category)}）`
+      : field === 'content' ? `正文（${chars(first.content_chars)} → ${chars(after.content_chars)} 字）`
+      : field)
+    if (fields.length) parts.push(`改了${fields.join('、')}`)
+  }
+  return [parts.join(' · ')]
+}
+function rowLink(event: AuditEvent): string | null {
+  if (!isDocumentEvent(event)) return null
+  if (operationOf(event) === 'rename_category') return categoryPath(metaIn(event.details, 'after').category ?? null)
+  if (event.event_type === 'document_deleted' || event.document_id === null) return null
+  return `/library/${event.document_id}`
+}
+
 function description(event: AuditEvent) {
   const title = taskTitle(event)
   const labels: Record<string, string> = {
@@ -209,6 +301,10 @@ function status(event: AuditEvent) {
   }
   if (event.event_type === 'proposal_failed' || event.event_type === 'proposal_conflicted') return { label: '失败', className: 'error' }
   if (event.event_type === 'proposal_cancelled' || event.event_type === 'proposal_expired' || event.event_type === 'proposal_replaced' || event.event_type === 'proposal_deleted') return { label: { proposal_cancelled: '已取消', proposal_expired: '已过期', proposal_replaced: '已替换', proposal_deleted: '已清理' }[event.event_type] || '已结束', className: 'muted' }
+  const operation = operationOf(event)
+  if (operation === 'move') return { label: '已移动', className: 'ok' }
+  if (operation === 'rename_category') return { label: '已重命名', className: 'ok' }
+  if (event.group?.has_created) return { label: '已创建', className: 'ok' }
   const done: Record<string, string> = { task_created: '已创建', document_created: '已创建', document_updated: '已修改', document_deleted: '已删除' }
   return { label: done[event.event_type] || '已执行', className: 'ok' }
 }
@@ -216,6 +312,7 @@ function eventTime(value: string) {
   const date = new Date(value)
   return new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Taipei', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(date)
 }
+const groupRows = computed(() => [...related.value].sort((a, b) => a.id - b.id))
 function relatedEvents(event: AuditEvent) {
   return related.value.filter(other => other.id !== event.id && (
     event.action_id !== null && other.action_id === event.action_id
@@ -226,15 +323,21 @@ async function openRow(event: AuditEvent) {
   if (expandedId.value === event.id) { expandedId.value = null; return }
   expandedId.value = event.id
   related.value = []
-  if (event.action_id === null && event.request_id === null) return
+  const group = event.group
+  if (!group && event.action_id === null && event.request_id === null) return
+  relatedLoading.value = true
   try {
-    const rows = await api.events({
-      limit: 100,
-      actionId: event.action_id ?? undefined,
-      requestId: event.action_id === null ? event.request_id ?? undefined : undefined,
-    })
+    const rows = await api.events(group
+      // 合并的一组：取出逐条记录，时间筛选与列表相同（spec 1.6：先筛选再分组）
+      ? { limit: GROUP_LIMIT, groupKey: group.key, since: since.value }
+      : {
+          limit: 100,
+          actionId: event.action_id ?? undefined,
+          requestId: event.action_id === null ? event.request_id ?? undefined : undefined,
+        })
     if (expandedId.value === event.id) related.value = rows
   } catch (error) { if (expandedId.value === event.id) pageError.value = error instanceof Error ? error.message : '加载相关记录失败' }
+  finally { if (expandedId.value === event.id) relatedLoading.value = false }
 }
 function pendingAction(event: AuditEvent): Action | undefined {
   if (event.event_type !== 'proposal_created' || event.action_id === null || !pendingActions.value.has(event.action_id)) return undefined
@@ -279,15 +382,26 @@ async function decide(event: AuditEvent, decision: 'confirm' | 'cancel') {
           <time :datetime="event.created_at">{{ eventTime(event.created_at) }}</time>
           <span class="audit-actor" :class="{ ai: actor(event) === '小记' }">{{ actor(event) }}</span>
           <span class="audit-description">
-            <RouterLink v-if="isDocumentEvent(event) && event.document_id !== null && event.event_type !== 'document_deleted'" :to="`/library/${event.document_id}`">{{ description(event) }}</RouterLink>
-            <template v-else>{{ description(event) }}</template>
-            <span v-for="change in documentChanges(event)" :key="change" class="audit-change-line">{{ change }}</span>
+            <RouterLink v-if="rowLink(event)" :to="rowLink(event)!">{{ headline(event) }}</RouterLink>
+            <template v-else>{{ headline(event) }}</template>
+            <span v-for="line in summaryLines(event)" :key="line" class="audit-change-line">{{ line }}</span>
           </span>
           <span class="audit-status" :class="status(event).className">{{ status(event).label }}</span>
-          <span v-if="isDocumentEvent(event)" />
+          <button v-if="event.group" type="button" class="audit-trace" :aria-expanded="expandedId === event.id" @click="openRow(event)">{{ expandedId === event.id ? '收起' : '展开' }}</button>
+          <span v-else-if="isDocumentEvent(event)" />
           <button v-else type="button" class="audit-trace" :aria-expanded="expandedId === event.id" @click="openRow(event)">{{ expandedId === event.id ? '收起' : pendingAction(event) ? '处理' : '轨迹' }}</button>
         </div>
-        <div v-if="expandedId === event.id" class="audit-detail">
+        <div v-if="expandedId === event.id && event.group" class="audit-detail">
+          <div class="audit-group-rows">
+            <div v-for="other in groupRows" :key="other.id">
+              <time :datetime="other.created_at">{{ eventTime(other.created_at) }}</time>
+              <span>{{ description(other) }}<span v-for="change in documentChanges(other)" :key="change" class="audit-change-line">{{ change }}</span></span>
+            </div>
+          </div>
+          <p v-if="relatedLoading" class="audit-group-note">正在加载逐条记录…</p>
+          <p v-else-if="groupRows.length && groupRows.length < event.group.size" class="audit-group-note">只列出最近 {{ groupRows.length }} 条，这一组共 {{ event.group.size }} 条。</p>
+        </div>
+        <div v-else-if="expandedId === event.id" class="audit-detail">
           <div v-if="pendingAction(event)" class="audit-decision">
             <div class="audit-decision-head"><strong>{{ pendingAction(event)?.action_type === 'delete' ? '删除待办' : '修改待办' }} · {{ pendingAction(event)?.before.title }}</strong><span>{{ eventTime(pendingAction(event)!.expires_at) }} 前有效</span></div>
             <p>{{ pendingAction(event)?.action_type === 'delete' ? '确认后才会删除这条待办。' : '确认后才会写入以下修改。' }}</p>

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import type { Task } from '../api'
+import type { AuditEvent, Task } from '../api'
 import { localParts, sortTasks, taskDate, taskTime, today } from '../format'
 import { sendChat, state } from '../state'
 import TaskRow from '../components/TaskRow.vue'
@@ -47,8 +47,14 @@ function eventLabel(eventType: string) {
     proposal_created: '准备了一项修改，等待确认',
     proposal_executed: '执行了一项已确认的修改', proposal_cancelled: '取消了一项修改',
     proposal_expired: '一项修改建议已过期',
+    document_created: '新建了一篇笔记', document_updated: '修改了一篇笔记', document_deleted: '删除了一篇笔记',
   }
   return labels[eventType] || '记录了一次操作'
+}
+/** 笔记都是用户自己改的（Agent 只读资料库）；任务看来源和是否来自对话。 */
+function eventActor(event: AuditEvent) {
+  if (event.event_type.startsWith('document_') || event.details?.source === 'manual') return '你'
+  return event.event_type === 'task_created' && !event.conversation_id ? '你' : '小记'
 }
 async function submit() {
   const text = command.value.trim()
@@ -105,7 +111,7 @@ async function submit() {
         </div>
         <div class="activity">
           <div class="section-heading"><h3 class="mini-heading" style="margin:0">最近动态</h3><RouterLink to="/history?filter=pending" class="subtle-link">审核提案</RouterLink></div>
-          <div v-for="event in state.events.slice(0, 3)" :key="event.id" class="activity-row"><span class="mini-ai">{{ event.details?.source === 'manual' || event.event_type === 'task_created' && !event.conversation_id ? '你' : '小记' }}</span><b>{{ eventLabel(event.event_type) }}</b></div>
+          <div v-for="event in state.events.slice(0, 3)" :key="event.id" class="activity-row"><span class="mini-ai">{{ eventActor(event) }}</span><b>{{ eventLabel(event.event_type) }}</b></div>
           <div v-if="!state.events.length" class="activity-row">还没有新的动态。</div>
         </div>
       </aside>

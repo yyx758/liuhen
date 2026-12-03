@@ -214,35 +214,6 @@ class ReadTests(DocumentServiceTestCase):
         self.assertTrue(summary.excerpt.endswith("…"))
         self.assertEqual(len(summary.excerpt), 121)
 
-    def test_list_pagination_and_category(self) -> None:
-        ids = [self.create(f"第{i}篇", category="学习" if i % 2 else None,
-                           at=datetime(2026, 11, 1 + i, tzinfo=timezone.utc)).id for i in range(5)]
-        self.create("别人的", user=self.other)
-        with Session(self.engine) as session:
-            first = document_service.list_documents(session, user_id=self.user, limit=2)
-            self.assertEqual([d.id for d in first.items], [ids[4], ids[3]])
-            self.assertEqual(first.next_before_id, ids[3])
-            rest = document_service.list_documents(session, user_id=self.user, before_id=ids[3], limit=10)
-            self.assertEqual([d.id for d in rest.items], [ids[2], ids[1], ids[0]])
-            self.assertIsNone(rest.next_before_id)
-            learning = document_service.list_documents(session, user_id=self.user, category="学习")
-            self.assertEqual([d.id for d in learning.items], [ids[3], ids[1]])
-
-    def test_invalid_cursor_is_422(self) -> None:
-        foreign = self.create("别人的", user=self.other)
-        with Session(self.engine) as session:
-            for before_id in (foreign.id, 999_999):
-                with self.subTest(before_id=before_id), self.assertRaises(HTTPException) as raised:
-                    document_service.list_documents(session, user_id=self.user, before_id=before_id)
-                self.assertEqual(raised.exception.status_code, 422)
-
-    def test_categories(self) -> None:
-        self.create("a", category="学习")
-        self.create("b", category="学习")
-        self.create("c")
-        with Session(self.engine) as session:
-            categories = document_service.list_categories(session, user_id=self.user)
-        self.assertEqual([(c.name, c.count) for c in categories], [("学习", 2)])
 
 
 del DocumentServiceTestCase

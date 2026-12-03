@@ -64,7 +64,7 @@ class DocumentQueryTests(DocumentRepositoryTests):
         self.assertEqual(repo.get_document(self.session, document.id, user_id=self.alice).title, "A")
         self.assertIsNone(repo.get_document(self.session, document.id, user_id=self.bob))
 
-    def test_list_documents_order_cursor_category_and_isolation(self) -> None:
+    def test_list_documents_order_category_and_isolation(self) -> None:
         old = self.add_document(self.alice, "旧", category="学习", updated_at=NOW - timedelta(days=2))
         middle = self.add_document(self.alice, "中", updated_at=NOW - timedelta(days=1))
         new = self.add_document(self.alice, "新", category="学习", updated_at=NOW)
@@ -72,31 +72,21 @@ class DocumentQueryTests(DocumentRepositoryTests):
 
         page = repo.list_documents(self.session, user_id=self.alice, limit=2)
         self.assertEqual([d.id for d in page], [new.id, middle.id])
-        next_page = repo.list_documents(
-            self.session, user_id=self.alice, before=(page[-1].updated_at, page[-1].id), limit=2
-        )
-        self.assertEqual([d.id for d in next_page], [old.id])
         self.assertEqual(
             [d.id for d in repo.list_documents(self.session, user_id=self.alice, category="学习")],
             [new.id, old.id],
         )
 
-    def test_cursor_breaks_ties_by_id(self) -> None:
+    def test_same_updated_at_orders_by_id(self) -> None:
         first = self.add_document(self.alice, "一")
         second = self.add_document(self.alice, "二")
-        page = repo.list_documents(self.session, user_id=self.alice, limit=1)
-        self.assertEqual([d.id for d in page], [second.id])
-        rest = repo.list_documents(self.session, user_id=self.alice, before=(NOW, second.id))
-        self.assertEqual([d.id for d in rest], [first.id])
+        self.assertEqual([d.id for d in repo.list_documents(self.session, user_id=self.alice)], [second.id, first.id])
 
-    def test_count_and_categories(self) -> None:
+    def test_count_documents(self) -> None:
         self.add_document(self.alice, "a", category="学习")
-        self.add_document(self.alice, "b", category="学习")
-        self.add_document(self.alice, "c", category="复盘")
-        self.add_document(self.alice, "d")
-        self.add_document(self.bob, "e", category="学习")
-        self.assertEqual(repo.count_documents(self.session, user_id=self.alice), 4)
-        self.assertEqual(repo.list_categories(self.session, user_id=self.alice), [("学习", 2), ("复盘", 1)])
+        self.add_document(self.alice, "b")
+        self.add_document(self.bob, "c", category="学习")
+        self.assertEqual(repo.count_documents(self.session, user_id=self.alice), 2)
 
     def test_find_documents_by_titles(self) -> None:
         older = self.add_document(self.alice, " Redis 笔记 ", updated_at=NOW - timedelta(days=1))

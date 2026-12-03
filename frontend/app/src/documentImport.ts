@@ -35,7 +35,8 @@ const MARKDOWN_IMAGE = /!\[([^[\]\n]*)\]\((?:<([^<>\n]+)>|([^()\s]*))(?:[ \t]+"[
 // ![[图.png]] 或 ![[图.png|300]]
 const OBSIDIAN_IMAGE = /!\[\[([^[\]\n|]+)(?:\|[^[\]\n]*)?\]\]/g
 
-function needsUpload(target: string): boolean {
+/** 本地路径的图片（相对路径、本机路径）：需要用户提供文件才能上传。外链、data:、本站地址不算。 */
+export function needsUpload(target: string): boolean {
   return Boolean(target) && !/^(https?:|data:)/i.test(target) && !target.startsWith('/documents/images/')
 }
 

@@ -44,6 +44,22 @@ export type AuditEvent = {
   details: Record<string, unknown> | null
   created_at: string
   subject_title: string | null
+  /** 编辑会话 ID，或一次改到多篇笔记的操作 ID；任务和提案事件为空。 */
+  group_key: string | null
+  /** 按组分页（grouped）时一组的汇总；组内只有一条时为空。 */
+  group?: AuditGroup | null
+}
+
+/** 留痕页合并显示的一组（spec-library-editor 1.6、4.1）。所在的 AuditEvent 代表这一组。 */
+export type AuditGroup = {
+  key: string
+  size: number
+  first_at: string
+  document_count: number
+  operation: 'move' | 'reparent_on_delete' | 'rename_category' | null
+  has_created: boolean
+  before: Record<string, unknown> | null
+  changed: string[]
 }
 
 export type AuditSummary = {
@@ -72,6 +88,7 @@ export type EventQuery = {
   requestId?: string
   since?: number
   category?: AuditCategory
+  groupKey?: string
 }
 
 export type AuditCategory = 'all' | 'failed' | 'cancelled' | 'documents'
@@ -201,7 +218,8 @@ async function failure(response: Response, handleAuthError: boolean): Promise<Er
   }
   let message: string | null = null
   if (typeof detail === 'string') message = detail
-  else if (Array.isArray(detail)) message = detail.map((item: { msg?: string }) => item.msg).join('；')
+  // Pydantic 自定义校验的消息带 "Value error, " 前缀，去掉后只留给用户看的说明
+  else if (Array.isArray(detail)) message = detail.map((item: { msg?: string }) => item.msg?.replace(/^Value error, /, '')).join('；')
   const error = new ApiError(message || `请求失败（HTTP ${response.status}）`, response.status)
   if (handleAuthError && response.status === 401) authErrorHandler?.(error)
   return error
@@ -223,6 +241,7 @@ export type DocumentSummary = {
   id: number
   title: string
   category: string | null
+  parent_id: number | null
   excerpt: string
   content_chars: number
   version: number
@@ -235,13 +254,37 @@ export type OutlineItem = { section_seq: number; heading_path: string[]; chars: 
 /** 正文里的互链；document_ids 按最近更新排序，未解析时为空。 */
 export type DocumentLink = { text: string; title: string; heading: string | null; document_ids: number[] }
 
-export type DocumentRead = DocumentSummary & { content: string; outline: OutlineItem[]; links: DocumentLink[] }
+/** 目录用的元数据，不含正文（GET /documents/tree）。 */
+export type DocumentTreeItem = {
+  id: number
+  title: string
+  category: string | null
+  parent_id: number | null
+  version: number
+  created_at: string
+  updated_at: string
+}
 
-export type DocumentInput = { title: string; category: string | null; content: string }
+/** 一次请求里被连带修改的其他笔记：子树改分类、删除时上移、重命名分类。 */
+export type DocumentChanges = { related: DocumentTreeItem[] }
 
-export type DocumentListPage = { items: DocumentSummary[]; next_before_id: number | null; total: number }
+export type DocumentRead = DocumentSummary & {
+  content: string
+  outline: OutlineItem[]
+  links: DocumentLink[]
+  /** PATCH 时被连带修改的子孙笔记 */
+  related?: DocumentTreeItem[]
+}
 
-export type DocumentCategory = { name: string; count: number }
+/** 新建子笔记时不传 category，由后端取父笔记的分类。 */
+export type DocumentInput = { title: string; category?: string | null; content: string; parent_id?: number | null }
+
+/** 修改时只发改动的字段；parent_id 显式传 null 表示移到分类顶层。 */
+export type DocumentChange = Partial<DocumentInput>
+
+function editSessionHeader(editSession?: string): Record<string, string> {
+  return editSession ? { 'X-Edit-Session': editSession } : {}
+}
 
 export type SearchHit = {
   document_id: number
@@ -403,43 +446,42 @@ export const api = {
   confirm: (id: number) => request<Action>(`/actions/${id}/confirm`, { method: 'POST' }),
   cancel: (id: number) => request<Action>(`/actions/${id}/cancel`, { method: 'POST' }),
   deleteExpired: (id: number) => request<void>(`/actions/${id}`, { method: 'DELETE' }),
-  events: ({ limit = 20, beforeId, actionId, requestId, since, category }: EventQuery = {}) => {
+  events: ({ limit = 20, beforeId, actionId, requestId, since, category, groupKey }: EventQuery = {}) => {
     const params = new URLSearchParams({ limit: String(limit) })
     if (beforeId !== undefined) params.set('before_id', String(beforeId))
     if (actionId !== undefined) params.set('action_id', String(actionId))
     if (requestId !== undefined) params.set('request_id', requestId)
     if (since !== undefined) params.set('since', String(since))
     if (category && category !== 'all') params.set('category', category)
+    if (groupKey !== undefined) params.set('group_key', groupKey)
     return request<AuditEvent[]>(`/audit/events?${params}`)
   },
+  /** 留痕页用：同一编辑会话、同一次批量操作的事件合并成一行（grouped=true）。 */
   eventPage: (page: number, pageSize: number, since?: number, category: AuditCategory = 'all', anchorId?: number) => {
-    const params = new URLSearchParams({ page: String(page), page_size: String(pageSize), category })
+    const params = new URLSearchParams({ page: String(page), page_size: String(pageSize), category, grouped: 'true' })
     if (since !== undefined) params.set('since', String(since))
     if (anchorId !== undefined) params.set('anchor_id', String(anchorId))
     return request<AuditEventPage>(`/audit/events/page?${params}`)
   },
   auditSummary: (since?: number) => request<AuditSummary>(`/audit/summary${since === undefined ? '' : `?since=${since}`}`),
   chatStream,
-  documents: (category?: string | null, beforeId?: number | null, limit = 30) => {
-    const params = new URLSearchParams({ limit: String(limit) })
-    if (category) params.set('category', category)
-    if (beforeId) params.set('before_id', String(beforeId))
-    return request<DocumentListPage>(`/documents?${params}`)
-  },
-  documentCategories: () => request<DocumentCategory[]>('/documents/categories'),
   searchDocuments: (q: string, category?: string | null) => {
     const params = new URLSearchParams({ q })
     if (category) params.set('category', category)
     return request<DocumentSearchGroup[]>(`/documents/search?${params}`)
   },
+  documentTree: () => request<DocumentTreeItem[]>('/documents/tree'),
+  renameCategory: (oldName: string, newName: string) => request<DocumentChanges>('/documents/categories/rename', {
+    method: 'POST', body: JSON.stringify({ old_name: oldName, new_name: newName }),
+  }),
   document: (id: number) => request<DocumentRead>(`/documents/${id}`),
-  createDocument: (input: DocumentInput, key: string) => request<DocumentSummary>('/documents', {
-    method: 'POST', headers: { 'Idempotency-Key': key }, body: JSON.stringify(input),
+  createDocument: (input: DocumentInput, key: string, editSession?: string) => request<DocumentSummary>('/documents', {
+    method: 'POST', headers: { 'Idempotency-Key': key, ...editSessionHeader(editSession) }, body: JSON.stringify(input),
   }),
-  updateDocument: (id: number, version: number, input: Partial<DocumentInput>) => request<DocumentRead>(`/documents/${id}`, {
-    method: 'PATCH', headers: { 'If-Match': String(version) }, body: JSON.stringify(input),
+  updateDocument: (id: number, version: number, input: DocumentChange, editSession?: string) => request<DocumentRead>(`/documents/${id}`, {
+    method: 'PATCH', headers: { 'If-Match': String(version), ...editSessionHeader(editSession) }, body: JSON.stringify(input),
   }),
-  deleteDocument: (id: number, version: number) => request<void>(`/documents/${id}`, {
+  deleteDocument: (id: number, version: number) => request<DocumentChanges>(`/documents/${id}`, {
     method: 'DELETE', headers: { 'If-Match': String(version) },
   }),
   /** 请求体就是文件本身；后端按文件头判断格式，Content-Type 只需不是 JSON。 */
