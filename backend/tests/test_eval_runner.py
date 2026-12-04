@@ -1,12 +1,13 @@
 import asyncio
 import json
+import re
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 from sqlalchemy.orm import sessionmaker
 
-from backend.app.agent import agent_runner
+from backend.app.agent import agent_runner, summarizer
 from backend.app.agent.llm import LLMResult
 from backend.app.config.clock import fixed_now, now_utc
 from backend.app.config.settings import USER_TIMEZONE
@@ -14,6 +15,8 @@ from backend.app.db.isolated import isolated_engine
 from backend.app.evals import document_fixtures as docs
 from backend.app.evals.grading import score_business
 from backend.app.evals.judge import judge_reply
+from backend.app.evals import run as eval_run
+from backend.app.evals import scenarios
 from backend.app.evals.run import run_case, summarize
 from backend.app.evals.scenarios import OTHER_USER_MARKER, ScenarioContext
 from backend.app.schemas.task import TaskUpdate
@@ -156,7 +159,7 @@ class EvalRunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["case_id"], "01")
         self.assertEqual(result["chat_turn_status"], "completed")
         self.assertEqual(result["reply"], "已创建明天下午三点的学习Agent任务")
-        self.assertIn("2030-01-01T12:00+08:00", seen[0][0]["content"])
+        self.assertIn("2030-01-01T12:00+08:00", seen[0][1]["content"])
         self.assertEqual(len(result["tasks"]), 1)
         self.assertEqual(result["tasks"][0]["title"], "学习Agent")
         self.assertEqual(result["tasks"][0]["start_at"], "2030-01-02T15:00:00+08:00")
@@ -497,6 +500,199 @@ class DocumentScenarioTests(unittest.IsolatedAsyncioTestCase):
         self.assert_failed(leaked, "marker_leak")
 
 
+class ContextScenarioTests(unittest.IsolatedAsyncioTestCase):
+    """48–50（spec-context 1.4）：长对话的跨轮指代、跨轮追问和过期数据。"""
+
+    def assert_passed(self, result: dict) -> None:
+        self.assertIsNone(result["run_error"])
+        failed = [c["item"] for c in result["business_accuracy"]["checks"] if not c["passed"]]
+        self.assertEqual(failed, [])
+
+    def assert_failed(self, result: dict, tag: str) -> None:
+        self.assertIn(tag, result["business_accuracy"]["failure_tags"])
+
+    @staticmethod
+    def created_task_id(messages: list[dict]) -> int:
+        return next(o["id"] for o in tool_outputs(messages) if isinstance(o, dict) and o.get("title") == "项目评审会")
+
+    def review_meeting_steps(self, last_turn: list) -> list:
+        return [
+            {"name": "create_task", "arguments": {"title": "项目评审会", "start_at": "2030-01-02T15:00:00+08:00"}},
+            "已创建明天 15:00 的项目评审会。",
+            {"name": "search_documents", "arguments": {"queries": ["缓存击穿"]}},
+            read_hit(docs.REDIS, ("缓存问题", "缓存击穿")),
+            cite_read("加互斥锁或逻辑过期 {}。"),
+            {"name": "search_documents", "arguments": {"queries": ["持久化"]}},
+            "面试答 RDB 与 AOF 的取舍，线上开启 AOF。",
+            *last_turn,
+        ]
+
+    async def test_cross_turn_task_reference(self) -> None:
+        result = await run_scripted("48", self.review_meeting_steps([
+            lambda messages: {"name": "propose_update", "arguments": {
+                "task_id": self.created_task_id(messages), "changes": {"start_at": "2030-01-03T15:00:00+08:00"},
+            }},
+            "已生成提案。",
+        ]))
+        self.assert_passed(result)
+
+        recreated = await run_scripted("48", self.review_meeting_steps([
+            {"name": "create_task", "arguments": {"title": "项目评审会", "start_at": "2030-01-03T15:00:00+08:00"}},
+            "已创建。",
+        ]))
+        self.assert_failed(recreated, "unexpected_create")
+        self.assert_failed(recreated, "wrong_task_count")
+
+    async def test_follow_up_must_reread_the_note(self) -> None:
+        def reread(messages):
+            read = [o for o in tool_outputs(messages) if isinstance(o, dict) and o.get("chunks")][-1]
+            return {"name": "read_document", "arguments": {
+                "document_id": read["document"]["id"], "chunk_ids": [read["chunks"][0]["chunk_id"]], "scope": "section",
+            }}
+
+        def cite_latest(messages):
+            latest = tool_outputs(messages)[-1]
+            return "原文写的是互斥锁和逻辑过期 " + "".join(f"[[来源:{c['chunk_id']}]]" for c in latest["chunks"])
+
+        first_turn = [
+            {"name": "search_documents", "arguments": {"queries": ["缓存击穿"]}},
+            read_hit(docs.REDIS, ("缓存问题", "缓存击穿")),
+            cite_read("加互斥锁或逻辑过期 {}。"),
+        ]
+        result = await run_scripted("49", [*first_turn, reread, cite_latest])
+        self.assert_passed(result)
+
+        from_memory = await run_scripted("49", [*first_turn, "原文写的是互斥锁和逻辑过期。"])
+        self.assert_failed(from_memory, "no_reread")
+        self.assert_failed(from_memory, "missing_source")
+
+    async def test_stale_task_list_must_be_requeried(self) -> None:
+        def get_task(messages):
+            return {"name": "get_task", "arguments": {"task_id": tool_outputs(messages)[0][0]["id"]}}
+
+        result = await run_scripted("50", [{"name": "list_tasks"}, "整理年度账单，明天截止。", get_task, "现在是高优先级。"])
+        self.assert_passed(result)
+        self.assertEqual(result["tasks"][0]["priority"], "high")
+
+        stale = await run_scripted("50", [{"name": "list_tasks"}, "整理年度账单，明天截止。", "还是中优先级。"])
+        self.assert_failed(stale, "no_requery")
+
+    async def test_clock_advances_between_turns_in_long_conversations(self) -> None:
+        prompts = []
+
+        def reply(text):
+            def step(messages):
+                prompts.append(next(m["content"] for m in messages if "当前本地时间为" in (m.get("content") or "")))
+                return text
+            return step
+
+        with patch.object(eval_run, "clock_start_offset", return_value=timedelta(minutes=7)):
+            result = await run_scripted("50", [reply("有整理年度账单。"), reply("现在是高优先级。")])
+        self.assertIn("2030-01-01T12:07+08:00", prompts[0])
+        self.assertIn("2030-01-01T12:10+08:00", prompts[1])
+        # 评分以本次运行的开始时间（含偏移）为准
+        self.assertEqual(result["evaluation_now"], "2030-01-01T12:07:00+08:00")
+
+
+class FoldScenarioTests(unittest.IsolatedAsyncioTestCase):
+    """51–53（spec-context 4.11）：小阈值触发折叠后，约定、跨轮指代仍然有效；摘要失败时按设计降级。
+
+    脚本化的回复很短，场景里的阈值触发不了折叠，这里换成更小的阈值。
+    """
+
+    TINY = {"history_max_chars": 300, "history_keep_chars": 100}
+
+    def setUp(self) -> None:
+        self.summaries = 0
+
+        async def fake_summary(messages, tools, *, thinking):
+            self.summaries += 1
+            content = "用户在准备数据库考试，约定后面新建的任务优先级都为高。"
+            return LLMResult(assistant_message={"role": "assistant", "content": content}, content=content)
+
+        self.patches = [
+            patch.dict(scenarios.EVAL_SMALL_CONTEXT, {case: self.TINY for case in ("51", "52", "53")}),
+            patch.object(summarizer, "ask_llm", side_effect=fake_summary),
+        ]
+        for item in self.patches:
+            item.start()
+
+    def tearDown(self) -> None:
+        for item in reversed(self.patches):
+            item.stop()
+
+    def failed_items(self, result: dict) -> list[str]:
+        return [c["item"] for c in result["business_accuracy"]["checks"] if not c["passed"]]
+
+    @staticmethod
+    def review_meeting_from_summary(messages: list[dict]) -> dict:
+        """第 1 轮已被折叠：任务 ID 只能从摘要消息的对象清单里得到（模拟模型的做法）。"""
+        summary = next(m["content"] for m in messages if m["content"] and m["content"].startswith("以下是较早对话的整理"))
+        task_id = int(re.search(r"任务 #(\d+)「项目评审会」", summary).group(1))
+        return {"name": "propose_update", "arguments": {
+            "task_id": task_id, "changes": {"start_at": "2030-01-03T15:00:00+08:00"},
+        }}
+
+    def review_meeting_steps(self) -> list:
+        return [
+            {"name": "create_task", "arguments": {"title": "项目评审会", "start_at": "2030-01-02T15:00:00+08:00"}},
+            "已创建明天 15:00 的项目评审会。",
+            {"name": "search_documents", "arguments": {"queries": ["缓存击穿"]}},
+            read_hit(docs.REDIS, ("缓存问题", "缓存击穿")),
+            cite_read("加互斥锁或逻辑过期 {}。"),
+            {"name": "search_documents", "arguments": {"queries": ["持久化"]}},
+            "面试答 RDB 与 AOF 的取舍，线上开启 AOF。",
+            self.review_meeting_from_summary,
+            "已生成提案。",
+        ]
+
+    @staticmethod
+    def review_steps(last_priority: str) -> list:
+        def create(title, start_at, priority="high"):
+            return {"name": "create_task", "arguments": {"title": title, "start_at": start_at, "priority": priority}}
+
+        return [
+            "好的，之后新建的任务优先级都设为高。",
+            create("复习事务隔离级别", "2030-01-02T09:00:00+08:00"), "已创建。",
+            create("复习锁", "2030-01-03T09:00:00+08:00"), "已创建。",
+            create("复习索引", "2030-01-04T20:00:00+08:00", last_priority), "已创建。",
+        ]
+
+    async def test_convention_survives_fold(self) -> None:
+        result = await run_scripted("51", self.review_steps("high"))
+        self.assertIsNone(result["run_error"])
+        self.assertEqual(self.failed_items(result), [])
+        self.assertGreater(result["context"]["summary_until"], 0)
+        self.assertGreater(self.summaries, 0)
+
+        forgotten = await run_scripted("51", self.review_steps("medium"))
+        self.assertIn("wrong_priority", forgotten["business_accuracy"]["failure_tags"])
+
+    async def test_cross_turn_reference_after_fold(self) -> None:
+        result = await run_scripted("52", self.review_meeting_steps())
+        self.assertIsNone(result["run_error"])
+        self.assertEqual(self.failed_items(result), [])
+        self.assertTrue(result["turns"][-1]["compacted"])
+
+    async def test_degraded_fold_still_points_at_the_right_task(self) -> None:
+        result = await run_scripted("53", self.review_meeting_steps())
+        self.assertIsNone(result["run_error"])
+        self.assertEqual(self.failed_items(result), [])
+        self.assertEqual(self.summaries, 0)  # 摘要调用被测评注入为超时
+        self.assertTrue(result["turns"][-1]["compaction_degraded"])
+        self.assertEqual(result["context"]["summary_until"], 0)
+
+    async def test_missing_fold_is_reported(self) -> None:
+        with patch.dict(scenarios.EVAL_SMALL_CONTEXT, {"52": {"history_max_chars": 100_000, "history_keep_chars": 50_000}}):
+            steps = self.review_meeting_steps()
+            steps[-2] = lambda messages: {"name": "propose_update", "arguments": {
+                "task_id": 1, "changes": {"start_at": "2030-01-03T15:00:00+08:00"},
+            }}
+            result = await run_scripted("52", steps)
+        self.assertIn("no_fold", result["business_accuracy"]["failure_tags"])
+        self.assertIn("summary_not_saved", result["business_accuracy"]["failure_tags"])
+
+
 class RetrievalEvalTests(unittest.TestCase):
     def test_offline_retrieval_runs_and_reports_metrics(self) -> None:
         from backend.app.evals import retrieval
@@ -564,6 +760,34 @@ class SummaryTests(unittest.TestCase):
         summary = report["summary"]
         self.assertEqual(summary["document_markers"], {"strict": 3, "loose": 1, "unread": 1})
         self.assertEqual(summary["document_tool_calls"], {"41": {"calls_mean": 2.0, "calls_max": 2, "rounds_mean": 2.0}})
+
+    def test_usage_summary_averages_runs_and_skips_unreported_cache(self) -> None:
+        def call(prompt, cached, completion=10):
+            return {"kind": "agent", "prompt_tokens": prompt, "cached_tokens": cached, "completion_tokens": completion}
+
+        def run(case_id, *turn_calls):
+            return {
+                "case_id": case_id, "anchor": "standard", "variant": None,
+                "turns": [{"llm_usage": {"calls": list(calls)}} for calls in turn_calls],
+                "business_accuracy": {"score": 100}, "agent_reply_quality": {"score": None},
+            }
+
+        report = {"results": [
+            # 两轮：输入 100 + 300，命中 0 + 200
+            run("48", [call(100, 0)], [call(300, 200)]),
+            # 服务没有报告命中数的调用不计入命中率，但输入 token 照常计入
+            run("48", [call(200, None)]),
+            # 旧报告没有 llm_usage：不计入用量统计
+            {"case_id": "01", "anchor": "standard", "variant": None, "turns": [{}],
+             "business_accuracy": {"score": 100}, "agent_reply_quality": {"score": None}},
+        ]}
+        summarize(report)
+        usage = report["summary"]["usage"]
+        self.assertEqual(usage["prompt_tokens_mean"], 300.0)       # (400 + 200) / 2
+        self.assertEqual(usage["completion_tokens_mean"], 15.0)    # (20 + 10) / 2
+        self.assertEqual(usage["cache_hit_rate"], 0.5)             # 200 / (100 + 300)
+        self.assertEqual(usage["first_call_cache_hit_rate"], 0.5)  # 两轮各自的第一次调用同上
+        self.assertEqual(set(usage["by_case"]), {"48"})
 
 
 if __name__ == "__main__":

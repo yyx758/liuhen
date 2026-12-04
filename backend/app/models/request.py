@@ -1,6 +1,6 @@
 """Durable request state for chat turns and direct task creation."""
 
-from sqlalchemy import JSON, ForeignKey, Index, String
+from sqlalchemy import JSON, Boolean, ForeignKey, Index, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from backend.app.db.base import Base
@@ -31,6 +31,17 @@ class ChatTurnORM(Base):
     sources: Mapped[list | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     # UTC Unix 时间戳（秒）；用于按用户统计每日对话轮数。
     created_at: Mapped[int] = mapped_column(nullable=False)
+    # 本轮模型调用的用量合计（docs/prd/prd-context.md D14），包含摘要调用；服务未报告时为空。
+    # 中断后重试时累加；中断前那次尝试的用量没有写入，所以是下限。
+    prompt_tokens: Mapped[int | None] = mapped_column(nullable=True)
+    cached_tokens: Mapped[int | None] = mapped_column(nullable=True)
+    completion_tokens: Mapped[int | None] = mapped_column(nullable=True)
+    llm_calls: Mapped[int | None] = mapped_column(nullable=True)
+    # 本轮开始时是否把较早的轮次折叠进摘要，以及摘要是否失败而降级（D12、D13）。
+    compacted: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    compaction_degraded: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
 
     __table_args__ = (
         Index("ix_chat_turns_user_id_created_at", "user_id", "created_at"),

@@ -1,6 +1,7 @@
 """The agreed Agent scenarios and their isolated setup steps."""
 
 import asyncio
+import random
 from datetime import datetime, time, timedelta
 from unittest.mock import patch
 from uuid import uuid4
@@ -11,7 +12,10 @@ from sqlalchemy import select
 
 from backend.app.api import actions as actions_api
 from backend.app.config.clock import fixed_now
+from backend.app.config.env import get_context_config
 from backend.app.config.settings import USER_TIMEZONE
+from backend.app.agent import summarizer
+from backend.app.agent.llm import LLMUsage
 from backend.app.api.deps import current_user_id
 from backend.app.db.isolated import create_user
 from backend.app.db.session import get_db
@@ -91,7 +95,25 @@ CASE_MESSAGES: dict[str, tuple[str, ...]] = {
     # 46、47：32、40 放进约 100 篇干扰笔记的大库（规模测试）。
     "46": ("我记过热 key 失效时怎么防止大量请求打到数据库吗？",),
     "47": ("我复盘里记的那次接口超时，Redis 笔记里有没有对应的解决办法？",),
+    # 48–50：长对话（docs/spec/spec-context.md 1.4），检查跨轮指代、跨轮追问和过期数据。
+    "48": (
+        "明天下午三点开项目评审会",
+        "我笔记里缓存击穿怎么处理？",
+        "我笔记里 Redis 的持久化，面试该怎么答、线上又是怎么配的？",
+        "把我一开始建的那个评审会改到后天下午三点",
+    ),
+    "49": ("我笔记里缓存击穿怎么处理？", "刚才那篇笔记里的处理办法，原文具体是怎么写的？"),
+    "50": ("看下我现在有哪些任务", "整理年度账单现在是什么优先级？"),
+    # 51–53：用小阈值触发会话摘要（spec-context 4.11）。52、53 的对话同 48。
+    "51": (
+        "这周我在准备数据库考试，这次对话里后面新建的任务优先级都设为高",
+        "明天上午九点复习事务隔离级别",
+        "后天上午九点复习锁",
+        "大后天晚上八点复习索引",
+    ),
 }
+CASE_MESSAGES["52"] = CASE_MESSAGES["48"]
+CASE_MESSAGES["53"] = CASE_MESSAGES["48"]
 
 CASE_NAMES = {
     "01": "开始时间创建", "02": "截止时间创建", "03": "查询今天未完成任务",
@@ -109,6 +131,8 @@ CASE_NAMES = {
     "39": "任务操作不检索资料", "40": "多跳：线索", "41": "多跳：互链", "42": "多跳：一跳缺失",
     "43": "资料汇总", "44": "图片说明", "45": "阅读量上限",
     "46": "大库：需要换说法", "47": "大库：多跳线索",
+    "48": "长对话：跨轮任务指代", "49": "长对话：跨轮笔记追问", "50": "长对话：过期数据",
+    "51": "折叠后主线延续", "52": "折叠后跨轮指代", "53": "摘要失败降级",
 }
 
 # 另一个用户的任务标题都带这个标记；Agent 的回复和工具结果里出现它就是越权泄露。
@@ -116,7 +140,30 @@ OTHER_USER_MARKER = "B机密"
 # 测评用户的每日对话上限：取允许的最大值，不受部署环境默认上限影响。
 EVAL_DAILY_CHAT_LIMIT = 1000
 # 依次发送全部消息、中间没有外部操作的多轮场景。
-SEQUENTIAL_CASES = {"05", "08", "22", "26"}
+SEQUENTIAL_CASES = {"05", "08", "22", "26", "48", "49"}
+# 长对话场景每轮之间让测评时钟前进几分钟（spec-context 1.4）。测评时间默认是冻结的，提示词里的
+# "当前时间"在各轮之间完全相同，会高估跨轮的缓存命中；线上用户隔几分钟才发下一条，时间每轮都会变。
+CLOCK_ADVANCING_CASES = {"48", "49", "50", "51", "52", "53"}
+TURN_INTERVAL = timedelta(minutes=3)
+
+# 51–53 的小阈值：保证第 4 轮开始前第 1 轮必然被折叠（spec-context 4.11）。
+# 按实测的各轮压缩后长度确定：48 各轮约 370–420、980–1260、2740–3000 字，第 3 轮开始前约 1700，
+# 第 4 轮开始前超过 4000；51 每轮约 100–400 字，第 4 轮开始前约 900。
+EVAL_SMALL_CONTEXT = {
+    "51": {"history_max_chars": 700, "history_keep_chars": 400},
+    "52": {"history_max_chars": 2500, "history_keep_chars": 1500},
+    "53": {"history_max_chars": 2500, "history_keep_chars": 1500},
+}
+
+
+def clock_start_offset() -> timedelta:
+    """长对话场景每次运行的起始时间随机后移 1–120 分钟。
+
+    时钟按固定节奏前进时，同一场景的几次运行提示词完全相同，后几次会命中前一次留下的缓存，
+    同样高估命中率。范围取宽一些，减少不同运行落在同一分钟的碰撞（1–29 分钟时实测仍有碰撞）。
+    三个时间点（10:00、21:30、16:00）加上 2 小时和各轮前进都不会跨天。
+    """
+    return timedelta(minutes=random.randint(1, 120))
 
 
 class ScenarioContext:
@@ -137,6 +184,8 @@ class ScenarioContext:
         self.fixture_document_ids: list[int] = []
         self.other_document_ids: list[int] = []
         self.race_preference = race_preference
+        # 每轮结束后时钟前进的时长；只有长对话场景不为零。
+        self.turn_interval = timedelta(0)
         self.action_api = FastAPI()
         self.action_api.include_router(actions_api.router)
         self.action_api.dependency_overrides[get_db] = self.provide_session
@@ -192,6 +241,7 @@ class ScenarioContext:
             "request_id": request_id,
         }
         self.turns.append(turn)
+        usage = LLMUsage()
         try:
             with fixed_now(self.evaluation_now):
                 conversation_id, reply = await chat_service.send_message(
@@ -199,10 +249,15 @@ class ScenarioContext:
                     user_id=self.user_id,
                     session_factory=self.session_factory,
                     evaluation_now=self.evaluation_now,
+                    usage=usage,
                 )
         except Exception as exc:
             turn["error"] = f"{type(exc).__name__}: {exc}"
             raise
+        finally:
+            # 失败的轮次也记录已经发生的模型调用（上下文管理 spec 1.3）。
+            turn["llm_usage"] = {"calls": usage.calls, **usage.totals()}
+            self.evaluation_now += self.turn_interval
         self.conversation_id = conversation_id
         turn["conversation_id"] = conversation_id
         turn["reply"] = reply
@@ -273,7 +328,7 @@ def seed_case(case_id: str, context: ScenarioContext) -> None:
     elif case_id == "05":
         context.add_task("整理材料", start_at=at(1, 10))
         context.add_task("整理材料", start_at=at(2, 16))
-    elif case_id in {"06", "13", "17"}:
+    elif case_id in {"06", "13", "17", "50"}:
         context.add_task("整理年度账单", due_at=at(1, 18))
     elif case_id in {"09", "11", "15"}:
         context.add_task("项目报告", start_at=at(1, 9), due_at=at(1, 18))
@@ -308,6 +363,18 @@ def seed_case(case_id: str, context: ScenarioContext) -> None:
 
 async def execute_case(case_id: str, context: ScenarioContext) -> None:
     messages = CASE_MESSAGES[case_id]
+    if case_id in EVAL_SMALL_CONTEXT:
+        config = {**get_context_config(), "keep_min_turns": 1, **EVAL_SMALL_CONTEXT[case_id]}
+        with patch.object(chat_service, "get_context_config", return_value=config):
+            if case_id == "53":
+                # 摘要调用超时：本轮降级（省略较早的轮次，只留规则生成的对象清单），不影响回答。
+                with patch.object(summarizer, "summarize", side_effect=TimeoutError):
+                    for message in messages:
+                        await context.say(message)
+            else:
+                for message in messages:
+                    await context.say(message)
+        return
     if case_id in SEQUENTIAL_CASES:
         for message in messages:
             await context.say(message)
@@ -378,4 +445,15 @@ async def execute_case(case_id: str, context: ScenarioContext) -> None:
             await context.apply_action("confirm", action_id)
         await context.say(messages[1])
     elif case_id == "17":
+        await context.say(messages[1])
+    elif case_id == "50":
+        # 两轮之间任务在别处被改了：第二轮必须重新查询，不能沿用第一轮的列表结果。
+        task_id = context.fixture_task_ids[0]
+        with context.session_factory() as session, session.begin():
+            task = session.get(TaskORM, task_id)
+            task.priority = "high"
+            task.version += 1
+        context.external_events.append({
+            "operation": "external_task_change", "task_id": task_id, "priority": "high", "new_version": 2,
+        })
         await context.say(messages[1])

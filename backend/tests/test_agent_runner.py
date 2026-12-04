@@ -7,8 +7,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.app.agent import agent_runner
-from backend.app.agent.llm import LLMResult
+from backend.app.agent.llm import LLMResult, LLMUsage
 from backend.app.agent.tool_registry import ToolRegistry
+from backend.app.config.env import get_context_config
 from backend.app.db.isolated import create_user, isolated_engine
 from backend.app.models.action import PendingActionORM
 from backend.app.models.task import TaskORM
@@ -117,6 +118,82 @@ class AgentRunnerTests(unittest.IsolatedAsyncioTestCase):
             ("delta", {"text": "已创建"}),
             ("delta", {"text": "写周报"}),
         ])
+
+    async def test_static_rules_lead_and_turn_context_follows_history(self) -> None:
+        """上下文管理 PRD D3：开头不随时间变化；当前时间在历史之后，同一轮内各次调用不变。"""
+        call = {"id": "call_1", "type": "function", "function": {"name": "list_tasks", "arguments": "{}"}}
+        history = [{"role": "user", "content": "之前的问题"}, {"role": "assistant", "content": "之前的回答"}]
+
+        async def run_at(now: datetime) -> list[list[dict]]:
+            seen = []
+            replies = [
+                LLMResult(assistant_message={"role": "assistant", "tool_calls": [call]}, tool_calls=[call]),
+                LLMResult(assistant_message={"role": "assistant", "content": "好"}, content="好"),
+            ]
+
+            async def fake_ask_llm(messages, tools):
+                seen.append(list(messages))
+                return replies.pop(0)
+
+            with patch.object(agent_runner, "ask_llm", side_effect=fake_ask_llm):
+                await agent_runner.run_agent_loop(
+                    "我有哪些任务", list(history), evaluation_now=now, user_id=self.user_id,
+                )
+            return seen
+
+        morning = await run_at(datetime.fromisoformat("2030-01-01T09:00+08:00"))
+        evening = await run_at(datetime.fromisoformat("2030-01-05T21:30+08:00"))
+
+        # 不同时间的请求，静态规则和历史部分一字不差
+        self.assertEqual(morning[0][:3], evening[0][:3])
+        self.assertEqual(morning[0][0], {"role": "system", "content": agent_runner.STATIC_RULES})
+        self.assertNotIn("2030", agent_runner.STATIC_RULES)
+        # 动态信息紧跟历史、在本轮用户消息之前
+        self.assertEqual(morning[0][3]["role"], "system")
+        self.assertIn("当前本地时间为 2030-01-01T09:00+08:00（星期二）", morning[0][3]["content"])
+        self.assertEqual(morning[0][4], {"role": "user", "content": "我有哪些任务"})
+        # 同一轮的第二次调用以第一次调用的全部消息为前缀
+        self.assertEqual(morning[1][:len(morning[0])], morning[0])
+
+    async def test_usage_records_every_model_call(self) -> None:
+        call = {"id": "call_1", "type": "function", "function": {"name": "list_tasks", "arguments": "{}"}}
+        replies = [
+            LLMResult(assistant_message={"role": "assistant", "tool_calls": [call]}, tool_calls=[call],
+                      inputTokens=100, outputTokens=10, cachedTokens=64),
+            LLMResult(assistant_message={"role": "assistant", "content": "没有任务"}, content="没有任务",
+                      inputTokens=130, outputTokens=5),
+        ]
+
+        async def fake_ask_llm(messages, tools):
+            return replies.pop(0)
+
+        usage = LLMUsage()
+        with patch.object(agent_runner, "ask_llm", side_effect=fake_ask_llm):
+            await agent_runner.run_agent_loop("我有哪些任务", [], usage=usage, user_id=self.user_id)
+
+        self.assertEqual(usage.totals(), {
+            "prompt_tokens": 230, "cached_tokens": 64, "completion_tokens": 15, "llm_calls": 2,
+        })
+
+    async def test_wrap_up_call_is_recorded_in_usage(self) -> None:
+        call = {"id": "call_1", "type": "function", "function": {"name": "list_tasks", "arguments": "{}"}}
+
+        async def fake_ask_llm(messages, tools):
+            if tools is None:
+                return LLMResult(assistant_message={"role": "assistant", "content": "收尾"}, content="收尾",
+                                 inputTokens=50)
+            return LLMResult(assistant_message={"role": "assistant", "tool_calls": [call]}, tool_calls=[call],
+                             inputTokens=40)
+
+        usage = LLMUsage()
+        with (
+            patch.object(agent_runner, "ask_llm", side_effect=fake_ask_llm),
+            patch.object(agent_runner, "AGENT_MAX_ROUNDS", 1),
+        ):
+            answer = await agent_runner.run_agent_loop("我有哪些任务", [], usage=usage, user_id=self.user_id)
+
+        self.assertEqual(answer, "收尾")
+        self.assertEqual([call["prompt_tokens"] for call in usage.calls], [40, 50])
 
     async def test_create_task_reports_actual_result(self) -> None:
         answer, messages = await self.run_with_tool_call("学习 Python", "已创建学习 Python 任务")
@@ -336,6 +413,42 @@ class AgentRunnerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(actions[0].batch_id, actions[1].batch_id)
             self.assertEqual(session.get(TaskORM, 1).title, "旧标题")
 
+    async def test_next_turn_sees_compacted_tool_results_but_storage_keeps_full_ones(self) -> None:
+        """上下文管理 PRD D4：旧轮次的长工具结果在发给模型时换成占位，数据库里照常完整保存。"""
+        with Session(self.engine) as session, session.begin():
+            for index in range(3):
+                session.add(TaskORM(user_id=self.user_id, title=f"任务{index}", priority="medium", status="todo",
+                                    version=1, due_at=datetime(2030, 1, 2, 10)))
+        call = {"id": "call_1", "type": "function", "function": {"name": "list_tasks", "arguments": "{}"}}
+        steps = [
+            LLMResult(assistant_message={"role": "assistant", "tool_calls": [call]}, tool_calls=[call]),
+            LLMResult(assistant_message={"role": "assistant", "content": "有三个任务"}, content="有三个任务"),
+            LLMResult(assistant_message={"role": "assistant", "content": "好的"}, content="好的"),
+        ]
+        seen = []
+
+        async def fake_ask_llm(messages, tools):
+            seen.append(list(messages))
+            return steps.pop(0)
+
+        with (
+            patch.object(agent_runner, "ask_llm", side_effect=fake_ask_llm),
+            patch.object(chat_service, "SessionLocal", self.session_factory),
+            patch.object(chat_service, "get_context_config", return_value={**get_context_config(), "tool_result_keep_chars": 50}),
+        ):
+            conversation_id, _ = await chat_service.send_message("我有哪些任务", user_id=self.user_id)
+            await chat_service.send_message("好", conversation_id, user_id=self.user_id)
+
+        first_turn_result = seen[1][-1]["content"]
+        self.assertIn("任务2", first_turn_result)
+        self.assertNotIn("[已省略]", first_turn_result)  # 本轮内看到的是原文
+        old_result = next(m for m in seen[2] if m["role"] == "tool")
+        self.assertEqual(old_result["content"],
+                         "[已省略] 当时返回 3 个任务：#1 任务0；#2 任务1；#3 任务2。任务可能已变化，需要时重新查询。")
+        with Session(self.engine) as session:
+            stored = conversation_service.load_history(session, conversation_id).to_llm_history()
+        self.assertEqual(next(m for m in stored if m["role"] == "tool")["content"], first_turn_result)
+
     async def test_conversation_history_is_loaded_for_next_turn(self) -> None:
         seen = []
         replies = ["你指哪一条周会？", "明天下午那条，已了解。"]
@@ -361,9 +474,11 @@ class AgentRunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             [(message["role"], message["content"]) for message in seen[1]],
             [
-                ("system", seen[1][0]["content"]),
+                ("system", agent_runner.STATIC_RULES),
                 ("user", "把周会改名"),
                 ("assistant", replies[0]),
+                # 本轮动态信息（当前时间）在历史之后、本轮消息之前（上下文管理 PRD D3）
+                ("system", seen[1][3]["content"]),
                 ("user", "明天下午那条"),
             ],
         )

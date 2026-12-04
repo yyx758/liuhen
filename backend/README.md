@@ -17,7 +17,8 @@
 | 资料库 | Markdown 笔记的新建、编辑、删除，分类与子笔记、移动、重命名分类；图片上传；关键词搜索；Agent 用只读工具检索和阅读笔记，回复附带来源 |
 | 留痕 | 对话与工具过程持久化；业务操作写入只追加的审计日志；笔记的自动保存按编辑会话合并显示 |
 | 流式输出 | `POST /chat/stream` 以 SSE 推送工具状态与回复预览，最终回复与持久化结果一致；客户端断开不中断本轮 |
-| 测评 | 47 条场景（含跨用户隔离、任务提醒、资料库检索与多跳、约 100 篇笔记的大库）、隔离数据库、固定测评时间点、业务规则评分、LLM 回复裁判和人工抽样校准；另有不调用模型的离线检索评测 |
+| 上下文管理 | 稳定的请求前缀以复用模型的前缀缓存；已完成轮次的长工具结果换成占位；历史超过上限时把最早的轮次折叠进会话摘要，摘要失败时本轮降级；每轮记录模型用量与缓存命中 |
+| 测评 | 53 条场景（含跨用户隔离、任务提醒、资料库检索与多跳、约 100 篇笔记的大库、长对话与摘要折叠）、隔离数据库、固定测评时间点、业务规则评分、LLM 回复裁判和人工抽样校准；另有不调用模型的离线检索评测 |
 
 ## 项目架构
 
@@ -87,12 +88,36 @@ Agent 可以直接创建任务；Agent 提议修改、删除时生成 `pending_a
 
 | 事件 | data | 含义 |
 | --- | --- | --- |
+| `compacting` | `{}` | 本轮开始前正在把较早的对话整理成摘要（只在需要折叠时出现，位于本轮最前面） |
 | `tool` | `{"name"}` | 即将执行某个工具；此前的 `delta` 只是过渡语，客户端应清空预览 |
 | `delta` | `{"text"}` | 模型输出的回复片段，仅作预览 |
 | `done` | `{"conversation_id", "answer", "request_id"}` | 本轮结束；`answer` 是已持久化的最终回复（生成提案时为服务端汇总，可能与预览不同） |
 | `error` | `{"detail"}` | 本轮失败；可用同一 `request_id` 重试 |
 
 校验、额度、会话归属、请求 ID 冲突等错误在开始推送前以 HTTP 状态码返回。Agent 在独立任务中运行，客户端断开只停止推送，本轮仍会执行完并保存，之后用同一 `request_id` 重试会直接收到 `done`。模型接口始终以流式读取（`agent/llm.py`），未收到 `finish_reason` 的不完整输出按失败处理。
+
+### 对话上下文管理
+
+设计见 `docs/prd/prd-context.md`，实现与测评结果见 `docs/spec/spec-context.md`。数据库里的会话消息始终完整保存，下面说的都只是每轮发给模型的视图（`agent/context.py`，纯函数）：
+
+- **稳定前缀**：发给模型的消息依次是静态规则（`STATIC_RULES`）、历史、本轮动态信息（当前时间、未来 14 天的星期）、本轮消息。当前时间放在历史之后，前一轮的请求是后一轮的前缀，可以命中模型服务的前缀缓存。
+- **第一层压缩（每轮）**：已完成轮次里超过阈值的工具结果换成占位，只保留后续指代需要的 ID 和标题（如"当时读过《Redis 面试复习》（文档 #1）：缓存问题 > 缓存击穿（片段 3）……需要原文请重新 read_document"）；失败结果原样保留。一轮的压缩形式只取决于这一轮自己，所以不破坏前缀缓存。
+- **第二层压缩（超过上限时）**：本轮开始时，如果历史（摘要 + 未折叠轮次）超过上限，就把最早的若干整轮折叠进会话摘要，直到剩下的不超过保留量，且至少保留最近几轮。摘要分两部分：对象清单由程序从工具结果提取（任务、提案、读过的笔记，ID 不经过模型），进展由模型整理（目标、已完成事项、未回答的追问、用户约定，不写任务字段和状态）。摘要存在 `conversations` 表（`summary_objects`、`summary_progress`、`summary_until`），下次折叠前不变。
+- **降级**：摘要调用超时、失败或输出不合格时，本轮省略要折叠的轮次，只保留规则生成的对象清单并注明"已省略"，回答照常进行；不写回摘要，下一轮再试。
+- **用量**：每轮的输入、缓存命中、输出 token 和模型调用次数（含摘要调用）累加写入 `chat_turns`（`prompt_tokens`、`cached_tokens`、`completion_tokens`、`llm_calls`），是否折叠、是否降级写入 `compacted`、`compaction_degraded`。中断后重试的轮次累加；崩溃时尚未写入的调用不计，所以线上用量是下限。
+
+阈值从部署环境变量（`LIUHEN_` 前缀加大写键名）或 `.env` 读取，都须为正整数，且保留量小于上限，否则服务报错：
+
+| `.env` 键 | 默认值 | 含义 |
+| --- | --- | --- |
+| `context_tool_result_keep_chars` | 800 | 已完成轮次里超过这个字数的工具结果换成占位（无专门规则的工具截断到这个长度） |
+| `context_history_max_chars` | 30000 | 历史的字符上限，超过时折叠 |
+| `context_history_keep_chars` | 15000 | 折叠后未折叠部分的目标上限 |
+| `context_keep_min_turns` | 2 | 折叠时至少保留的最近已完成轮次 |
+| `context_summary_max_chars` | 500 | 摘要进展的字数上限（超过 1.5 倍视为不合格，本轮降级） |
+| `context_summary_timeout_seconds` | 30 | 摘要调用的超时 |
+
+字数按字符串长度近似，不分词。
 
 `DELETE /chat/conversations/{conversation_id}` 删除会话消息和已完成的请求记录；正在处理的会话返回 409。删除后只保留已用请求 ID 的无内容标记，旧请求重试返回 410，不会再次执行工具。任务、提案和操作审计不随会话删除。
 
@@ -143,7 +168,7 @@ python -m backend.app.main
 | `GET /notifications`、`GET /notifications/unread-count` | 通知列表（新的在前，`limit`、`before_id`）；未读数 |
 | `POST /notifications/{id}/read`、`POST /notifications/read-all` | 标为已读 |
 | `POST /chat` | 发送一轮自然语言消息；请求包含 `request_id`、`user_text`，后续轮次带上 `conversation_id` |
-| `POST /chat/stream` | 同 `POST /chat`，以 SSE 返回 `tool`、`delta`、`done`、`error` 事件 |
+| `POST /chat/stream` | 同 `POST /chat`，以 SSE 返回 `compacting`、`tool`、`delta`、`done`、`error` 事件 |
 | `DELETE /chat/conversations/{conversation_id}` | 删除会话与消息；处理中的会话不可删除，任务与审计保留 |
 | `POST /tasks` | 直接创建任务；请求头包含 `Idempotency-Key` |
 | `GET /tasks`、`GET /tasks/{task_id}` | 查询任务 |
@@ -208,7 +233,7 @@ python -m backend.app.evals.run --all --trials 3       # 确认没有影响其�
 python -m backend.app.evals.run --all --trials 3 --anchors all   # 改了时间相关逻辑时：三个时间点，记录数乘 3
 ```
 
-全量包含 47 条场景（27–30 为任务提醒，31–47 为资料库检索，其中 46、47 在约 100 篇干扰笔记的大库里重复 32、40）；第 14 条每次覆盖三种确认／取消并发变体，因此每轮 49 份记录，运行 3 轮共 147 份（`--anchors all` 时 441 份）。资料库场景的预置笔记在 `backend/app/evals/document_fixtures.py`；汇总里另有 `document_markers`（来源标记的规范写法、宽松识别、引用未读片段的次数）和 `document_tool_calls`（40–45 的工具调用次数与模型调用轮数）。报告默认保存为 `backend/evals/results/<场景号或 all>.json`，同名文件已存在时自动另存为 `-2`、`-3` 等，不会覆盖；也可用 `--output` 指定路径。终端最后打印汇总，重点看 `unstable_or_failing`。查看某份报告的汇总：
+全量包含 53 条场景（27–30 为任务提醒，31–47 为资料库检索，其中 46、47 在约 100 篇干扰笔记的大库里重复 32、40；48–53 为长对话：跨轮指代、跨轮追问、过期数据，以及用小阈值触发摘要折叠、摘要失败降级）；第 14 条每次覆盖三种确认／取消并发变体，因此每轮 55 份记录，运行 3 轮共 165 份（`--anchors all` 时 495 份）。长对话场景每轮之间测评时钟前进 3 分钟，起始时间随机后移 1–120 分钟，避免冻结时间和运行之间的缓存复用高估命中率。汇总里的 `usage` 给出平均每次运行的输入／输出 token、缓存命中率，以及每轮第一次模型调用的命中率（`first_call_cache_hit_rate`，最能反映跨轮前缀是否稳定），`by_case` 按场景分列；全量运行时所有场景的第一次调用提示词相同，彼此命中缓存，命中率会偏高。资料库场景的预置笔记在 `backend/app/evals/document_fixtures.py`；汇总里另有 `document_markers`（来源标记的规范写法、宽松识别、引用未读片段的次数）和 `document_tool_calls`（40–45 的工具调用次数与模型调用轮数）。报告默认保存为 `backend/evals/results/<场景号或 all>.json`，同名文件已存在时自动另存为 `-2`、`-3` 等，不会覆盖；也可用 `--output` 指定路径。终端最后打印汇总，重点看 `unstable_or_failing`。查看某份报告的汇总：
 
 ```powershell
 $report = Get-Content backend/evals/results/all.json -Raw | ConvertFrom-Json
@@ -249,7 +274,7 @@ python -m backend.app.evals.calibration compare backend/evals/reviews/all-review
 python -m unittest discover -s backend/tests -v
 ```
 
-生产对话自动转为测评候选案例的流程尚未实现；目前的 47 条测评场景由人工维护。
+生产对话自动转为测评候选案例的流程尚未实现；目前的 53 条测评场景由人工维护。
 
 ### 离线检索评测
 

@@ -40,7 +40,8 @@ async def send_message(data: ChatRequest, user_id: CurrentUserId) -> ChatRespons
 
 @router.post("/stream")
 async def stream_message(data: ChatRequest, user_id: CurrentUserId) -> StreamingResponse:
-    """以 SSE 返回一轮对话：tool、delta 是过程预览，done 带已持久化的最终回复，error 表示本轮失败。"""
+    """以 SSE 返回一轮对话：compacting（整理较早的对话）、tool、delta 是过程预览，
+    done 带已持久化的最终回复，error 表示本轮失败。"""
     # 校验、额度、会话归属等错误在发出响应头之前抛出，仍以 HTTP 状态码返回。
     turn = await chat_service.begin_turn(
         data.user_text, data.conversation_id, str(data.request_id), user_id=user_id

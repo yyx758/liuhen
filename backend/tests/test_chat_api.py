@@ -71,8 +71,8 @@ class ChatApiTests(unittest.IsolatedAsyncioTestCase):
             )
 
         self.assertEqual(answer, "已创建学习Agent任务")
-        self.assertIn("当前本地时间为 2030-01-01T12:00+08:00", seen[0][0]["content"])
-        self.assertIn("01-02星期三", seen[0][0]["content"])
+        self.assertIn("当前本地时间为 2030-01-01T12:00+08:00", seen[0][1]["content"])
+        self.assertIn("01-02星期三", seen[0][1]["content"])
         with Session(self.engine) as session:
             tasks = list(session.scalars(select(TaskORM)).all())
             events = list(session.scalars(select(OperationEventORM)).all())
@@ -170,9 +170,11 @@ class ChatApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             [(message["role"], message["content"]) for message in seen[1]],
             [
-                ("system", seen[1][0]["content"]),
+                ("system", agent_runner.STATIC_RULES),
                 ("user", "把周会改名"),
                 ("assistant", replies[0]),
+                # 本轮动态信息（当前时间）在历史之后、本轮消息之前（上下文管理 PRD D3）
+                ("system", seen[1][3]["content"]),
                 ("user", "明天下午那条"),
             ],
         )

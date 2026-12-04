@@ -21,6 +21,7 @@ const toolLabels: Record<string, string> = {
   create_task: '正在创建任务…', list_tasks: '正在查询任务…', get_task: '正在读取任务详情…',
   get_action: '正在查询提案状态…', propose_update: '正在生成修改提案…', propose_delete: '正在生成删除提案…',
   search_documents: '正在搜索资料…', read_document: '正在阅读资料…', list_documents: '正在列出资料…',
+  compacting: '正在整理较早的对话…',
 }
 // 预览里可能出现尚未去除的来源标记 [[来源:片段ID]]（含末尾没输完的部分），只在预览中隐藏；最终回复以 done 为准。
 // 与后端 document_sources.MARKER 一致：也识别全角或混用的方括号、"片段"/"ID" 前缀。

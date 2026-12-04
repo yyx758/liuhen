@@ -15,6 +15,11 @@ class ConversationORM(Base):
     updated_at: Mapped[int] = mapped_column(nullable=False)
     # 已保存的消息数，也是追加消息时使用的乐观并发版本。
     message_count: Mapped[int] = mapped_column(default=0, nullable=False)
+    # 较早对话的摘要（docs/prd/prd-context.md D10、D11）：position < summary_until 的消息已折叠进摘要。
+    # 对象清单由程序从工具结果提取，进展由模型整理；两者都不含任务和提案的当前状态。
+    summary_objects: Mapped[list | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    summary_progress: Mapped[str | None] = mapped_column(nullable=True)
+    summary_until: Mapped[int] = mapped_column(default=0, server_default="0", nullable=False)
 
 
 class ConversationMessageORM(Base):

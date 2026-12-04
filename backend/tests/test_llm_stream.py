@@ -92,6 +92,41 @@ class AskLLMStreamTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RuntimeError):
             await self.ask(body)
 
+    async def test_cache_hit_tokens_are_read_from_deepseek_field(self) -> None:
+        usage = {"prompt_tokens": 100, "completion_tokens": 5, "prompt_cache_hit_tokens": 64}
+        result = await self.ask(sse_lines([delta_chunk({"content": "好"}, "stop", usage)]))
+        self.assertEqual(result.cachedTokens, 64)
+
+    async def test_cache_hit_tokens_fall_back_to_openai_compatible_field(self) -> None:
+        usage = {"prompt_tokens": 100, "completion_tokens": 5, "prompt_tokens_details": {"cached_tokens": 32}}
+        result = await self.ask(sse_lines([delta_chunk({"content": "好"}, "stop", usage)]))
+        self.assertEqual(result.cachedTokens, 32)
+
+    async def test_missing_cache_field_stays_none(self) -> None:
+        usage = {"prompt_tokens": 100, "completion_tokens": 5}
+        result = await self.ask(sse_lines([delta_chunk({"content": "好"}, "stop", usage)]))
+        self.assertIsNone(result.cachedTokens)
+
+
+class LLMUsageTests(unittest.TestCase):
+    def test_totals_sum_reported_values_and_keep_unreported_as_none(self) -> None:
+        usage = llm.LLMUsage()
+        message = {"role": "assistant", "content": ""}
+        usage.add(llm.LLMResult(assistant_message=message, inputTokens=100, outputTokens=10, cachedTokens=64))
+        usage.add(llm.LLMResult(assistant_message=message, inputTokens=120, outputTokens=20), kind="summary")
+
+        self.assertEqual(usage.totals(), {
+            "prompt_tokens": 220, "cached_tokens": 64, "completion_tokens": 30, "llm_calls": 2,
+        })
+        self.assertEqual([call["kind"] for call in usage.calls], ["agent", "summary"])
+
+    def test_totals_are_none_when_nothing_reported(self) -> None:
+        usage = llm.LLMUsage()
+        usage.add(llm.LLMResult(assistant_message={"role": "assistant", "content": ""}))
+        self.assertEqual(usage.totals(), {
+            "prompt_tokens": None, "cached_tokens": None, "completion_tokens": None, "llm_calls": 1,
+        })
+
 
 if __name__ == "__main__":
     unittest.main()

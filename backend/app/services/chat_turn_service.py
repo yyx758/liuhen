@@ -9,6 +9,7 @@ from sqlalchemy import select, text
 
 from backend.app.agent.document_sources import build_sources, chars_read_in_turn, strip_markers
 from backend.app.agent.document_tools import CHARS_READ_KEY
+from backend.app.agent.llm import LLMUsage
 from backend.app.agent.tool_registry import ToolRegistry
 from backend.app.models.conversation import ConversationORM
 from backend.app.models.request import ChatTurnORM, DeletedChatRequestORM
@@ -174,11 +175,56 @@ def execute_tool(
         return output
 
 
-def complete_turn(request_id: str, owner_token: str, answer: str, session_factory) -> list[dict]:
+def save_summary(
+    request_id: str,
+    owner_token: str,
+    *,
+    expected_until: int,
+    objects: list[dict],
+    progress: str,
+    until: int,
+    session_factory,
+) -> None:
+    """写回会话摘要（docs/prd/prd-context.md D11、D12）。
+
+    会话归属在 acquire_turn 时已核对；本轮处理权保证同一会话只有这一轮在执行，这里只需核对处理权。
+    """
+    with session_factory() as session, session.begin():
+        turn = require_owner(session, request_id, owner_token)
+        conversation = session.get(ConversationORM, turn.conversation_id, with_for_update=True)
+        if conversation.summary_until != expected_until:
+            raise HTTPException(409, "会话摘要已变化，请用同一请求 ID 重试")
+        conversation.summary_objects = objects
+        conversation.summary_progress = progress
+        conversation.summary_until = until
+        # 摘要调用耗时，续租
+        turn.lease_until = now_timestamp() + LEASE_SECONDS
+
+
+def add_usage(turn: ChatTurnORM, usage: LLMUsage | None) -> None:
+    """累加本次处理的用量：一轮中断后重试，前一次已写入的值保留（D14）。"""
+    if usage is None:
+        return
+    for key, value in usage.totals().items():
+        if value is not None:
+            setattr(turn, key, (getattr(turn, key) or 0) + value)
+
+
+def complete_turn(
+    request_id: str,
+    owner_token: str,
+    answer: str,
+    session_factory,
+    *,
+    usage: LLMUsage | None = None,
+    compacted: bool = False,
+    degraded: bool = False,
+) -> list[dict]:
     """结束本轮并返回来源卡片。
 
     chat_turns.messages 保留带来源标记的最终回复，卡片由它算出；
     写进会话历史的是去掉标记的 answer，下一轮模型看不到已失效的片段 ID。
+    同时写入本轮的模型用量与折叠标记；标记用"或"写入，重试时没有折叠也不会覆盖前一次的结果。
     """
     with session_factory() as session, session.begin():
         turn = require_owner(session, request_id, owner_token)
@@ -198,6 +244,9 @@ def complete_turn(request_id: str, owner_token: str, answer: str, session_factor
         turn.lease_until = None
         turn.answer = answer
         turn.sources = sources
+        add_usage(turn, usage)
+        turn.compacted = turn.compacted or compacted
+        turn.compaction_degraded = turn.compaction_degraded or degraded
         return sources
 
 

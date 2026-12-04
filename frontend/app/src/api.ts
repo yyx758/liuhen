@@ -312,8 +312,11 @@ export type ImageRead = {
 /** 本站图片地址加上 API 基础地址（开发环境经 Vite 代理时 BASE 为空，原样返回）。 */
 export function imageUrl(path: string): string { return `${BASE}${path}` }
 
-/** /chat/stream 的过程事件：delta 是回复预览，tool 表示开始调用某个工具（此前的预览作废）。 */
-export type ChatProgress = { event: 'delta'; text: string } | { event: 'tool'; name: string }
+/**
+ * /chat/stream 的过程事件：delta 是回复预览，tool 表示开始调用某个工具（此前的预览作废），
+ * compacting 表示本轮开始前正在把较早的对话整理成摘要（docs/prd/prd-context.md D12）。
+ */
+export type ChatProgress = { event: 'delta'; text: string } | { event: 'tool'; name: string } | { event: 'compacting' }
 
 /**
  * 以 SSE 发送一轮对话。EventSource 只支持 GET，这里用 fetch 读取响应体并自行按空行切分事件。
@@ -355,6 +358,7 @@ async function chatStream(
         if (event === 'error') throw new Error(payload.detail || '本轮对话处理失败，请用原请求重试')
         if (event === 'delta') onProgress({ event: 'delta', text: payload.text })
         else if (event === 'tool') onProgress({ event: 'tool', name: payload.name })
+        else if (event === 'compacting') onProgress({ event: 'compacting' })
       }
     }
   } finally {

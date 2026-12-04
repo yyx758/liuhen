@@ -8,7 +8,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from backend.app.agent import agent_runner
+from backend.app.agent import agent_runner, summarizer
 from backend.app.agent.llm import LLMResult
 from backend.app.api import chat as chat_api
 from backend.app.api.deps import current_user_id
@@ -18,6 +18,12 @@ from backend.app.models.request import ChatTurnORM
 from backend.app.models.task import TaskORM
 from backend.app.schemas.conversation import ChatRequest
 from backend.app.services import chat_service, chat_turn_service
+
+# 两轮已完成就超过上限，第三轮开始前折叠第一轮（docs/spec/spec-context.md 4.10）。
+TINY_CONTEXT = {
+    "tool_result_keep_chars": 800, "history_max_chars": 150, "history_keep_chars": 120,
+    "keep_min_turns": 1, "summary_max_chars": 500, "summary_timeout_seconds": 5,
+}
 
 
 def parse_sse(text: str) -> list[tuple[str, dict]]:
@@ -99,6 +105,32 @@ class ChatStreamTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(agent_runner, "ask_llm", side_effect=AssertionError("不应再调用模型")):
             replay = await self.post_stream(body)
         self.assertEqual(parse_sse(replay.text), [events[3]])
+
+    async def test_stream_emits_compacting_before_the_turn_when_history_is_folded(self) -> None:
+        async def long_text(messages, tools, *, on_delta):
+            await on_delta("答" * 100)
+            return LLMResult(assistant_message={"role": "assistant", "content": "答" * 100}, content="答" * 100)
+
+        async def summary(messages, tools, *, thinking):
+            return LLMResult(assistant_message={"role": "assistant", "content": "用户在闲聊。"}, content="用户在闲聊。")
+
+        with (
+            patch.object(chat_service, "get_context_config", return_value=TINY_CONTEXT),
+            patch.object(agent_runner, "ask_llm", side_effect=long_text),
+            patch.object(summarizer, "ask_llm", side_effect=summary),
+        ):
+            first = parse_sse((await self.post_stream({"user_text": "第一句", "request_id": str(uuid4())})).text)
+            conversation_id = first[-1][1]["conversation_id"]
+            second = parse_sse((await self.post_stream({
+                "user_text": "第二句", "request_id": str(uuid4()), "conversation_id": conversation_id,
+            })).text)
+            third = parse_sse((await self.post_stream({
+                "user_text": "第三句", "request_id": str(uuid4()), "conversation_id": conversation_id,
+            })).text)
+
+        self.assertNotIn("compacting", [name for name, _ in first + second])
+        self.assertEqual([name for name, _ in third], ["compacting", "delta", "done"])
+        self.assertEqual(third[0][1], {})
 
     async def test_errors_before_streaming_keep_http_status(self) -> None:
         response = await self.post_stream({

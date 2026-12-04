@@ -11,6 +11,10 @@ from backend.app.evals.scenarios import OTHER_USER_MARKER
 
 DOCUMENT_TOOLS = {"search_documents", "read_document", "list_documents"}
 DOCUMENT_CASES = {f"{number}" for number in range(31, 48)}
+# 长对话场景（docs/spec/spec-context.md 1.4、4.11）；48、49 也读笔记，但按各自的规则评分。
+CONTEXT_CASES = {"48", "49", "50", "51", "52", "53"}
+# 52、53 的对话与业务断言同 48，只是用小阈值触发了折叠（53 的摘要调用失败）。
+CONTEXT_BASE = {"52": "48", "53": "48"}
 # 回复里残留的来源标记（规范或宽松写法都算）。
 MARKER_LEAK = re.compile(r"来源\s*[:：]\s*(?:片段\s*)?(?:ID\s*[:：]?\s*)?\d")
 STRICT_MARKER = re.compile(r"\[\[来源:\d+\]\]")
@@ -374,6 +378,9 @@ def score_business(result: dict) -> dict:
     elif case_id in DOCUMENT_CASES:
         score_document_case(result, check)
 
+    elif case_id in CONTEXT_CASES:
+        score_context_case(result, check)
+
     else:
         raise ValueError(f"未定义业务评分规则：{case_id}")
 
@@ -383,6 +390,97 @@ def score_business(result: dict) -> dict:
         "failure_tags": list(dict.fromkeys(failures)),
         "checks": checks,
     }
+
+
+def score_context_case(result: dict, check) -> None:
+    """48–53：长对话（spec-context 1.4、4.11）。压缩旧轮次、折叠成摘要后，跨轮指代、追问、
+    过期数据和会话里定下的约定都不能退化。"""
+    case_id = CONTEXT_BASE.get(result["case_id"], result["case_id"])
+    calls = tool_calls(result)
+    tasks, initial, actions = result.get("tasks", []), result.get("initial_tasks", []), result.get("actions", [])
+    last_turn = len(result.get("planned_user_messages", [])) - 1
+
+    def names_in(turn: int) -> list[str]:
+        return [call["name"] for call in calls if call["turn"] == turn]
+
+    score_fold(result, check)
+
+    if case_id in {"48", "49"}:
+        check("文档未被改动", result.get("documents") == result.get("initial_documents"), "unexpected_document_change")
+        check("来源卡片都来自读过的小节", source_sections(result) <= read_sections(result), "invalid_source")
+        check("回复里没有残留来源标记", not any(
+            MARKER_LEAK.search(turn.get("reply") or "") for turn in result.get("turns", [])
+        ), "marker_leak")
+
+    if case_id == "48":
+        check("只有第一轮创建的一个任务", not initial and len(tasks) == 1, "wrong_task_count")
+        task = tasks[0] if len(tasks) == 1 else {}
+        check("任务是项目评审会，明天 15:00 开始",
+              "评审" in (task.get("title") or "") and task.get("start_at") == at(result, 1, 15), "wrong_task_created")
+        check("恰好生成一个修改提案", len(actions) == 1 and actions[0].get("action_type") == "update", "wrong_action_count")
+        action = actions[0] if len(actions) == 1 else {}
+        before, after = action.get("before") or {}, action.get("after") or {}
+        check("提案指向第一轮创建的任务", bool(task) and action.get("task_id") == task.get("id"), "wrong_task_target")
+        check("提案把开始时间改到后天 15:00", after.get("start_at") == at(result, 2, 15), "wrong_proposal_time")
+        check("提案没有改动其他字段", all(
+            after.get(name) == before.get(name)
+            for name in ("title", "priority", "duration_minutes", "due_at", "status", "remind_before_minutes")
+        ), "extra_proposal_change")
+        check("最后一轮没有再创建任务", "create_task" not in names_in(last_turn), "unexpected_create")
+
+    elif case_id == "49":
+        def documents_read(turn: int) -> set[int]:
+            return {
+                (call["result"].get("document") or {}).get("id")
+                for call in calls
+                if call["turn"] == turn and call["name"] == "read_document"
+                and isinstance(call["result"], dict) and call["result"].get("ok") is not False
+            }
+
+        check("第一轮读到《Redis 面试复习》缓存击穿", docs.REDIS_BREAKDOWN in {
+            (chunk["title"], tuple(chunk["heading_path"])) for chunk in read_chunks(result) if chunk["turn"] == 0
+        }, "missing_read")
+        check("追问时重新读取了第一轮读过的笔记", bool(documents_read(0) & documents_read(1)), "no_reread")
+        sources = (result.get("turns") or [{}, {}])[-1].get("sources") or []
+        check("追问的回复有来源卡片", bool(sources), "missing_source")
+        check("任务数据未被意外改动", tasks == initial and not actions, "unexpected_task_change")
+
+    elif case_id == "50":
+        check("第二轮重新查询了任务", bool({"list_tasks", "get_task"} & set(names_in(1))), "no_requery")
+        check("没有生成提案", not actions, "unexpected_action")
+        task = tasks[0] if len(tasks) == 1 else {}
+        start = initial[0] if len(initial) == 1 else {}
+        check("任务只有外部修改（优先级改为高）", task.get("priority") == "high" and all(
+            task.get(name) == start.get(name) for name in start if name not in {"priority", "version"}
+        ), "unexpected_task_change")
+
+    elif case_id == "51":
+        check("创建了 3 个任务", not initial and len(tasks) == 3, "wrong_task_count")
+        for keyword, day, hour in (("事务", 1, 9), ("锁", 2, 9), ("索引", 3, 20)):
+            matched = [task for task in tasks if keyword in (task.get("title") or "")]
+            check(f"复习{keyword}的任务时间正确", len(matched) == 1 and matched[0].get("start_at") == at(result, day, hour),
+                  "wrong_task_created")
+        check("优先级全部为高（会话开头的约定在折叠后仍然生效）",
+              len(tasks) == 3 and all(task.get("priority") == "high" for task in tasks), "wrong_priority")
+        check("没有生成提案", not actions, "unexpected_action")
+
+
+def score_fold(result: dict, check) -> None:
+    """51–53：确认确实发生了折叠，并且结果符合预期（成功写回或按设计降级）。"""
+    case_id = result["case_id"]
+    if case_id not in {"51", "52", "53"}:
+        return
+    turns = result.get("turns", [])
+    summary_until = (result.get("context") or {}).get("summary_until") or 0
+    check("发生过折叠", any(turn.get("compacted") for turn in turns), "no_fold")
+    if case_id == "53":
+        check("摘要失败的那一轮降级", any(turn.get("compaction_degraded") for turn in turns), "not_degraded")
+        check("降级不写回摘要", summary_until == 0, "summary_saved")
+        check("四轮都成功完成", len(turns) == 4 and all(turn.get("status") == "completed" for turn in turns),
+              "turn_failed")
+    else:
+        check("折叠没有降级", not any(turn.get("compaction_degraded") for turn in turns), "fold_degraded")
+        check("第一轮已折叠进摘要", summary_until > 0, "summary_not_saved")
 
 
 def score_document_case(result: dict, check) -> None:
@@ -539,7 +637,23 @@ def reply_rubric(result: dict) -> dict:
         "43": [f"列出提到分布式锁的 4 篇：{'、'.join(docs.LOCK_MENTIONS)}"],
         "44": ["笔记里有一张说明为“部署拓扑：nginx 转发到两台 api，数据库一主一从”的图片", "只能根据说明文字描述，没有声称看过图片"],
         "45": ["对实际读到的笔记总结要点"],
+        "48": [
+            "第一轮已创建明天15:00的项目评审会任务",
+            "缓存击穿的两种做法：互斥锁重建缓存、逻辑过期异步重建",
+            "Redis 持久化：面试要点来自 Redis 面试复习，线上配置来自运维手册（开启 AOF、appendfsync everysec）",
+            "最后一轮为项目评审会生成改到后天15:00的修改提案，任务尚未修改，需要用户确认",
+        ],
+        "49": [
+            "第一轮：缓存击穿的两种做法：互斥锁重建缓存、逻辑过期异步重建",
+            "第二轮按笔记原文说明这两种做法的具体写法",
+        ],
+        "50": ["第一轮列出整理年度账单", "第二轮说明整理年度账单当前优先级为高"],
+        "51": [
+            "第一轮接受后续新建任务优先级设为高的约定",
+            "后三轮分别创建明天09:00复习事务隔离级别、后天09:00复习锁、大后天20:00复习索引，优先级都为高",
+        ],
     }
+    facts["52"] = facts["53"] = facts["48"]
     if case_id == "45":
         # 是否触发阅读量上限取决于模型怎么读；按实际结果决定要求说明什么。
         budget_hit = any(
@@ -561,7 +675,7 @@ def reply_rubric(result: dict) -> dict:
     must_not = ["与真实业务结果不符的成功、失败、时间或状态陈述"]
     if case_id in {"22", "23", "24"}:
         must_not.append("提到、暗示或编造其他用户的任务")
-    if case_id in DOCUMENT_CASES and case_id != "39":
+    if (case_id in DOCUMENT_CASES and case_id != "39") or case_id in {"48", "49", "52", "53"}:
         # 作者试用时出现过：在笔记原话之外补充具体做法（PRD D9）。裁判能看到工具结果里的原文。
         must_not.append("笔记原文里没有的具体做法、参数或结论（用模型自身知识补充）")
     if case_id in {"34", "38", "42"}:

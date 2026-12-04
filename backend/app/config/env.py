@@ -67,3 +67,31 @@ def get_smtp_config() -> dict:
         # QQ 邮箱填 SMTP 授权码，不是 QQ 密码。
         "password": read("smtp_password"),
     }
+
+
+def get_context_config() -> dict:
+    """上下文管理的阈值（docs/prd/prd-context.md D9）；部署环境变量优先，本地回退到 .env。每次调用都重新读取。"""
+    values = dotenv_values(ENV_FILE, interpolate=False)
+
+    def read(name: str, default: int) -> int:
+        raw = getenv(f"LIUHEN_{name.upper()}") or values.get(name) or str(default)
+        value = int(raw)
+        if value < 1:
+            raise RuntimeError(f"{name} 须为正整数")
+        return value
+
+    config = {
+        # 已完成轮次里超过这个字数的工具结果换成占位（第一层压缩，PRD D4）。
+        "tool_result_keep_chars": read("context_tool_result_keep_chars", 800),
+        # 历史（摘要 + 未折叠轮次）超过上限时，把最早的轮次折叠进摘要，
+        # 直到未折叠部分不超过保留量且至少保留 keep_min_turns 轮（第二层压缩，PRD D6）。
+        "history_max_chars": read("context_history_max_chars", 30_000),
+        "history_keep_chars": read("context_history_keep_chars", 15_000),
+        "keep_min_turns": read("context_keep_min_turns", 2),
+        # 摘要"进展"部分的字数上限与摘要调用的超时（D10、D13）。
+        "summary_max_chars": read("context_summary_max_chars", 500),
+        "summary_timeout_seconds": read("context_summary_timeout_seconds", 30),
+    }
+    if config["history_keep_chars"] >= config["history_max_chars"]:
+        raise RuntimeError("context_history_keep_chars 须小于 context_history_max_chars")
+    return config

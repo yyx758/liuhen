@@ -14,7 +14,8 @@ from backend.app.db.isolated import isolated_engine
 from backend.app.evals.grading import DOCUMENT_CASES, marker_stats, score_business, tool_names
 from backend.app.evals.judge import judge_reply
 from backend.app.evals.scenarios import (
-    CASE_MESSAGES, CASE_NAMES, ScenarioContext, execute_case, seed_case,
+    CASE_MESSAGES, CASE_NAMES, CLOCK_ADVANCING_CASES, TURN_INTERVAL, ScenarioContext, clock_start_offset,
+    execute_case, seed_case,
 )
 from backend.app.models.action import PendingActionORM
 from backend.app.models.document import DocumentORM
@@ -55,6 +56,9 @@ def collect_state(session_factory, turns: list[dict], *, user_id: int, other_use
                 entry["messages"] = stored.messages
                 # 来源卡片（spec 3.4）；最终回复原文（带来源标记）是 messages 的最后一条。
                 entry["sources"] = stored.sources or []
+                # 本轮开始前是否折叠、是否降级（spec-context 4.11）。
+                entry["compacted"] = stored.compacted
+                entry["compaction_degraded"] = stored.compaction_degraded
                 if entry.get("reply") is None:
                     entry["reply"] = stored.answer
 
@@ -81,6 +85,13 @@ def collect_state(session_factory, turns: list[dict], *, user_id: int, other_use
 
         tasks = tasks_of(user_id)
         actions = actions_of(user_id)
+        conversation_id = next((entry["conversation_id"] for entry in turns if entry.get("conversation_id")), None)
+        conversation = session.get(ConversationORM, conversation_id) if conversation_id else None
+        context = {
+            "summary_until": conversation.summary_until,
+            "summary_objects": conversation.summary_objects or [],
+            "summary_progress": conversation.summary_progress,
+        } if conversation is not None else None
         audit_events = [
             {
                 "id": event.id,
@@ -107,6 +118,7 @@ def collect_state(session_factory, turns: list[dict], *, user_id: int, other_use
         ).all()
         return {
             "tasks": tasks, "actions": actions, "audit_events": audit_events, "documents": documents_of(user_id),
+            "context": context,
             "other_user": {
                 "tasks": tasks_of(other_user_id), "actions": actions_of(other_user_id),
                 "audit_events": list(other_audit), "documents": documents_of(other_user_id),
@@ -124,10 +136,14 @@ async def run_case(
     if race_preference not in {None, "confirm", "cancel"}:
         raise ValueError("并发优先方向只能是 confirm 或 cancel")
     run_now = local_now(evaluation_now)
+    if case_id in CLOCK_ADVANCING_CASES:
+        run_now += clock_start_offset()
 
     with isolated_engine() as engine:
         session_factory = sessionmaker(bind=engine)
         context = ScenarioContext(session_factory, run_now, race_preference)
+        if case_id in CLOCK_ADVANCING_CASES:
+            context.turn_interval = TURN_INTERVAL
         initial_tasks = []
         initial_other_tasks = []
         initial_documents = []
@@ -166,6 +182,7 @@ async def run_case(
             "tasks": final_state["tasks"],
             "actions": final_state["actions"],
             "audit_events": final_state["audit_events"],
+            "context": final_state["context"],
             "initial_documents": initial_documents,
             "documents": final_state["documents"],
             "other_user": {
@@ -214,6 +231,57 @@ def summarize(report: dict) -> None:
             key: f"{sum(passes)}/{len(passes)}" for key, passes in groups.items() if not all(passes)
         },
         **document_summary(results),
+        "usage": usage_summary(report["results"]),
+    }
+
+
+def usage_summary(results: list[dict]) -> dict:
+    """模型用量（上下文管理 spec 1.3）：每次运行把全部轮次的用量相加，再按场景和整体取平均。
+
+    缓存命中率 = Σ 命中 ÷ Σ 输入，只统计服务报告了命中数的调用；报告里没有 llm_usage 的旧结果不计入。
+    first_call_cache_hit_rate 只看每轮第一次调用，反映跨请求（跨轮、跨用户）的前缀复用。
+    """
+    def stats(runs: list[dict]) -> dict:
+        calls = [
+            call for result in runs for turn in result.get("turns", [])
+            for call in (turn.get("llm_usage") or {}).get("calls", [])
+        ]
+        if not calls:
+            return {"prompt_tokens_mean": None, "completion_tokens_mean": None,
+                    "cache_hit_rate": None, "first_call_cache_hit_rate": None}
+
+        def mean(key: str) -> float | None:
+            values = [call[key] for call in calls if call[key] is not None]
+            return round(sum(values) / len(runs), 1) if values else None
+
+        def hit_rate(selected: list[dict]) -> float | None:
+            reported = [call for call in selected if call["cached_tokens"] is not None and call["prompt_tokens"]]
+            prompt = sum(call["prompt_tokens"] for call in reported)
+            return round(sum(call["cached_tokens"] for call in reported) / prompt, 4) if prompt else None
+
+        # 每轮第一次调用：同一轮内的后续调用几乎总能命中，跨请求的前缀能否复用只看它。
+        first_calls = [
+            turn_calls[0]
+            for result in runs for turn in result.get("turns", [])
+            if (turn_calls := (turn.get("llm_usage") or {}).get("calls"))
+        ]
+        return {
+            "prompt_tokens_mean": mean("prompt_tokens"),
+            "completion_tokens_mean": mean("completion_tokens"),
+            "cache_hit_rate": hit_rate(calls),
+            "first_call_cache_hit_rate": hit_rate(first_calls),
+        }
+
+    measured = [
+        result for result in results
+        if any("llm_usage" in turn for turn in result.get("turns", []))
+    ]
+    by_case: dict[str, list[dict]] = {}
+    for result in measured:
+        by_case.setdefault(result["case_id"], []).append(result)
+    return {
+        **stats(measured),
+        "by_case": {case_id: stats(runs) for case_id, runs in sorted(by_case.items())},
     }
 
 

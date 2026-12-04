@@ -59,6 +59,10 @@ class ConversationRead(BaseModel):
     conversation_id: str
     message_count: int = Field(ge=0)
     history: list[ConversationMessage]
+    # 较早对话的摘要（docs/prd/prd-context.md D11）；history[:summary_until] 已折叠进摘要。
+    summary_objects: list[dict[str, Any]] = Field(default_factory=list)
+    summary_progress: str | None = None
+    summary_until: int = Field(default=0, ge=0)
 
     def to_llm_history(self) -> list[dict[str, Any]]:
         return [message.to_llm_message() for message in self.history]

@@ -120,6 +120,9 @@ export async function sendChat(text: string, retry?: ChatMessage) {
     const response = await api.chatStream(text, requestId, chat.conversationId, progress => {
       if (progress.event === 'delta') {
         state.chatPreview.text += progress.text
+      } else if (progress.event === 'compacting') {
+        // 不是工具，借用工具状态的位置显示"正在整理较早的对话…"，之后的 tool / delta 事件照常替换它。
+        state.chatPreview = { text: '', tool: 'compacting' }
       } else {
         // 模型决定调用工具：之前的文字只是过渡语，清空后显示工具状态。
         state.chatPreview = { text: '', tool: progress.name }

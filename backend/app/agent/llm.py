@@ -1,5 +1,6 @@
 import json
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
@@ -14,6 +15,36 @@ class LLMResult(BaseModel):
     assistant_message: dict[str, Any]
     inputTokens: int | None = None
     outputTokens: int | None = None
+    # 输入中命中服务端前缀缓存的 token 数；服务没有报告时为 None（不是 0）。
+    cachedTokens: int | None = None
+
+
+@dataclass
+class LLMUsage:
+    """一轮对话里所有模型调用的用量（上下文管理 spec 1.2）；由调用方创建并一路传下去。"""
+
+    calls: list[dict[str, Any]] = field(default_factory=list)
+
+    def add(self, result: LLMResult, kind: str = "agent") -> None:
+        self.calls.append({
+            "kind": kind,
+            "prompt_tokens": result.inputTokens,
+            "cached_tokens": result.cachedTokens,
+            "completion_tokens": result.outputTokens,
+        })
+
+    def totals(self) -> dict[str, int | None]:
+        def total(key: str) -> int | None:
+            # 全部调用都没有报告这一项时合计也是 None，不写成 0。
+            values = [call[key] for call in self.calls if call[key] is not None]
+            return sum(values) if values else None
+
+        return {
+            "prompt_tokens": total("prompt_tokens"),
+            "cached_tokens": total("cached_tokens"),
+            "completion_tokens": total("completion_tokens"),
+            "llm_calls": len(self.calls),
+        }
 
 
 class StreamAccumulator:
@@ -74,12 +105,16 @@ class StreamAccumulator:
             message["reasoning_content"] = "".join(self.reasoning_parts)
         if tool_calls:
             message["tool_calls"] = tool_calls
+        cached = self.usage.get("prompt_cache_hit_tokens")  # DeepSeek
+        if cached is None:
+            cached = (self.usage.get("prompt_tokens_details") or {}).get("cached_tokens")  # OpenAI 兼容
         return LLMResult(
             content=content,
             tool_calls=tool_calls,
             assistant_message=message,
             inputTokens=self.usage.get("prompt_tokens"),
             outputTokens=self.usage.get("completion_tokens"),
+            cachedTokens=cached,
         )
 
 
@@ -89,8 +124,12 @@ async def ask_llm(
     tool_choice: str = "auto",
     *,
     on_delta: Callable[[str], Awaitable[None]] | None = None,
+    thinking: bool = True,
 ) -> LLMResult:
-    """以流式读取模型输出；每收到一段回复文本就交给 on_delta，最后返回完整结果。"""
+    """以流式读取模型输出；每收到一段回复文本就交给 on_delta，最后返回完整结果。
+
+    thinking=False 关闭思考模式，用于不需要推理的整理类调用（会话摘要），缩短耗时。
+    """
 
     config = get_model_config()
     base_url = config["base_url"]
@@ -111,7 +150,7 @@ async def ask_llm(
         "stream": True,
         # 让最后一个 chunk 带上 token 用量。
         "stream_options": {"include_usage": True},
-        "thinking": {"type": "enabled"}
+        "thinking": {"type": "enabled" if thinking else "disabled"}
     }
 
     # 如果提供了工具，就加入请求体

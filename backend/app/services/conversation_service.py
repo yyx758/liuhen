@@ -42,6 +42,9 @@ def load_history(session: Session, conversation_id: str) -> ConversationRead:
         conversation_id=conversation.id,
         message_count=conversation.message_count,
         history=[ConversationMessage.model_validate(row.payload) for row in rows],
+        summary_objects=conversation.summary_objects or [],
+        summary_progress=conversation.summary_progress,
+        summary_until=conversation.summary_until,
     )
 
 
