@@ -32,13 +32,9 @@ function onFiles(event: Event) {
       </div>
 
       <p v-if="!library.loaded && library.loading" class="tiny">正在加载…</p>
-      <div v-else-if="library.loaded && !library.items.size" class="empty-state library-empty">
-        <div class="empty-symbol"><Icon name="book" :size="23" /></div><h3>还没有笔记</h3><p>写一篇，或者导入一个 .md 文件（可同时选择它引用的图片）。</p>
-        <div class="library-empty-actions"><button class="solid" type="button" @click="newDocument()">新建笔记</button></div>
-      </div>
 
       <template v-else>
-        <section class="lib-recent" :class="{ collapsed: libraryUi.recentCollapsed }">
+        <section v-if="library.items.size" class="lib-recent" :class="{ collapsed: libraryUi.recentCollapsed }">
           <div class="lib-recent-head">
             <span>最近编辑</span>
             <button type="button" class="text-btn" :aria-expanded="!libraryUi.recentCollapsed" @click="toggleRecent">{{ libraryUi.recentCollapsed ? '展开' : '收起' }}<span class="lib-chev" :class="{ up: !libraryUi.recentCollapsed }"><Icon name="chevron-down" :size="14" /></span></button>
@@ -55,7 +51,12 @@ function onFiles(event: Event) {
           <h2 class="lib-section-title">我的分类 <small>{{ categoryGroups.length }} 个</small></h2>
           <button type="button" class="lib-title-action" aria-haspopup="menu" @click="openMenu($event.currentTarget as Element, newCategoryMenuItems())"><Icon name="plus" :size="13" />新建分类</button>
         </div>
-        <div class="lib-cat-grid">
+        <!-- 没有笔记时也显示"我的分类"和"新建分类"，下面放空状态 -->
+        <div v-if="library.loaded && !library.items.size" class="empty-state library-empty">
+          <div class="empty-symbol"><Icon name="book" :size="23" /></div><h3>还没有笔记</h3><p>写一篇，或者导入一个 .md 文件（可同时选择它引用的图片）；也可以先新建一个分类。</p>
+          <div class="library-empty-actions"><button class="solid" type="button" @click="newDocument()">新建笔记</button></div>
+        </div>
+        <div v-else class="lib-cat-grid">
           <article v-for="group in categoryGroups" :key="categoryKey(group.name)" class="lib-cat-card">
             <div class="lib-cat-head">
               <RouterLink class="lib-cat-title" :to="categoryPath(group.name)">
