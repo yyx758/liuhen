@@ -285,3 +285,13 @@ python -m backend.app.evals.retrieval
 ```
 
 把 `document_fixtures.py` 的全部笔记导入临时库，对每道题的关键词调用搜索，输出每题命中名次、Recall@8 和 MRR；同一组题目在基础语料和另加约 100 篇干扰笔记的大库上各跑一遍。证据按“文档标题 + 引文”标注，换切片策略后题目仍可复用。结果记入 `docs/项目进度.md` 的“离线检索评测”表。
+
+### Agentic Search 与单次检索对比
+
+不调用模型，用已有测评报告里的实际工具调用，比较"迭代检索、多跳取证"比只检索一次多找到多少证据（docs/spec/spec-documents.md 5.6.1）：
+
+```powershell
+python -m backend.app.evals.agentic_compare backend/evals/results/all-<提交>.json [更多报告...]
+```
+
+只统计需要从笔记取证作答的场景（31–33、35–37、40–44、46、47），证据按"文档标题 + 引文"标注并换算成所在小节。单次检索取 Agent 这次运行第一次 `search_documents` 的关键词，在该场景的预置笔记上重新检索一次（前 8 条）；Agentic 取这次运行实际出现在搜索或阅读结果里的小节。输出证据召回率（全部、单跳、多跳）和"全部证据都找到"的运行比例，结果记入 `docs/项目进度.md`。

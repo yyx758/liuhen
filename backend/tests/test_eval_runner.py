@@ -693,6 +693,38 @@ class FoldScenarioTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("summary_not_saved", result["business_accuracy"]["failure_tags"])
 
 
+class AgenticCompareTests(unittest.TestCase):
+    def test_second_hop_is_found_only_by_iterative_search(self) -> None:
+        from backend.app.evals import agentic_compare
+
+        def call(call_id, name, arguments, output):
+            return (
+                {"role": "assistant", "tool_calls": [{"id": call_id, "type": "function", "function": {
+                    "name": name, "arguments": json.dumps(arguments, ensure_ascii=False)}}]},
+                {"role": "tool", "tool_call_id": call_id, "content": json.dumps(output, ensure_ascii=False)},
+            )
+
+        def read(call_id, title, path):
+            return call(call_id, "read_document", {}, {"document": {"title": title}, "chunks": [{"heading_path": path}]})
+
+        # 41：第一次只搜复盘，读到"处理方法见 [[Redis 面试复习#缓存击穿]]"后再读 Redis 笔记
+        messages = [
+            {"role": "user", "content": "复盘 0812 里引用的那个处理办法具体是什么？"},
+            *call("c1", "search_documents", {"queries": ["复盘 0812"]}, {"hits": []}),
+            *read("c2", docs.RETRO, ["处理"]),
+            *read("c3", docs.REDIS, ["缓存问题", "缓存击穿"]),
+            {"role": "assistant", "content": "……"},
+        ]
+        report = agentic_compare.compare([
+            {"case_id": "41", "turns": [{"messages": messages}]},
+            {"case_id": "01", "turns": []},  # 非资料库场景跳过
+        ])
+        self.assertEqual(report["runs"], 1)
+        multi_hop = report["evidence_recall"]["多跳"]
+        self.assertEqual(multi_hop["单次检索"]["hit"], 1)  # 只用"复盘 0812"检索一次，找不到 Redis 笔记
+        self.assertEqual(multi_hop["Agentic 读到原文"], {"hit": 2, "total": 2, "rate": 1.0})
+
+
 class RetrievalEvalTests(unittest.TestCase):
     def test_offline_retrieval_runs_and_reports_metrics(self) -> None:
         from backend.app.evals import retrieval
