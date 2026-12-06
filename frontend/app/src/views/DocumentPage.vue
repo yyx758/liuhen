@@ -9,7 +9,7 @@ import { onBeforeRouteLeave, onBeforeRouteUpdate, RouterLink, useRoute, useRoute
 import { api, ApiError, type DocumentRead, type DocumentSummary } from '../api'
 import { DOCUMENT_MAX_CHARS } from '../documentImport'
 import { clearMarks, locate, locateNotice } from '../documentLocate'
-import { renderDocument } from '../documentMarkdown'
+import { headingText, renderDocument } from '../documentMarkdown'
 import type { MarkdownEditor } from '../editor'
 import { ancestors, applyRelated, categoryNames, categoryPath, depth, library, libraryUi, loadTree, MAX_DEPTH, saveUi, shortTime, upsert } from '../library'
 import { deleteDocument, exportDocument, libraryDialogs, newDocument, openMenu, type MenuItem } from '../libraryActions'
@@ -217,7 +217,7 @@ watch([() => (editing.value ? '' : rendered.value.html), body], async () => {
 const outline = computed(() => {
   const items = editing.value
     ? editHeadings.value.map((heading, index) => ({ index: index + 1, level: heading.level, text: heading.text }))
-    : rendered.value.headings.map(heading => ({ index: heading.index, level: heading.level, text: heading.path[heading.path.length - 1] ?? '' }))
+    : rendered.value.headings.map(heading => ({ index: heading.index, level: heading.level, text: headingText(heading.path[heading.path.length - 1] ?? '') }))
   return items.filter(item => item.level <= 4)
 })
 const outlineTop = computed(() => Math.min(...outline.value.map(heading => heading.level), 6))

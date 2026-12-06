@@ -179,7 +179,7 @@ function metaIn(details: Record<string, unknown> | null | undefined, key: string
 /** 分类事件 details.category 里的分类名。 */
 const categoryIn = (event: AuditEvent) => typeof event.details?.category === 'string' ? event.details.category : ''
 const changedIn = (event: AuditEvent) => Array.isArray(event.details?.changed) ? event.details.changed as string[] : []
-/** 结构操作：move（移动）、reparent_on_delete（删除时子笔记上移）、rename_category（重命名分类）；编辑会话为 null。 */
+/** 结构操作：move（移动）、reparent_on_delete（删除时子笔记上移）、rename_category（重命名分类）、delete_category（删除分类连同笔记）；编辑会话为 null。 */
 function operationOf(event: AuditEvent): string | null {
   const operation = event.group?.operation ?? event.details?.operation
   return typeof operation === 'string' ? operation : null
@@ -245,6 +245,7 @@ function summaryLines(event: AuditEvent): string[] {
       return [`从「${place(before)}」到「${place(after)}」${others ? `，连带 ${others} 篇子笔记` : ''}`, ...extra]
     }
     case 'reparent_on_delete': return others ? [`${others} 篇子笔记移到上一级`] : []
+    case 'delete_category': return [`连同 ${group?.document_count ?? 0} 篇笔记一起删除`]
     case 'rename_category': {
       // 空分类改名只有一条分类事件，没有笔记
       const count = group?.document_count ?? (event.document_id === null ? 0 : 1)

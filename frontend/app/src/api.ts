@@ -480,7 +480,7 @@ export const api = {
   documentTree: () => request<DocumentTreeItem[]>('/documents/tree'),
   documentCategories: () => request<CategoryRead[]>('/documents/categories'),
   createCategory: (name: string) => request<CategoryRead>('/documents/categories', { method: 'POST', body: JSON.stringify({ name }) }),
-  deleteCategory: (name: string) => request<void>(`/documents/categories?name=${encodeURIComponent(name)}`, { method: 'DELETE' }),
+  deleteCategory: (name: string, documents: number) => request<void>(`/documents/categories?name=${encodeURIComponent(name)}&documents=${documents}`, { method: 'DELETE' }),
   renameCategory: (oldName: string, newName: string) => request<DocumentChanges>('/documents/categories/rename', {
     method: 'POST', body: JSON.stringify({ old_name: oldName, new_name: newName }),
   }),

@@ -246,9 +246,9 @@ class CategoryTests(TreeTestCase):
         with Session(self.engine) as session:
             return document_service.create_category(session, CategoryCreate(name=name), user_id=user or self.user)
 
-    def delete_category(self, name, user=None):
+    def delete_category(self, name, documents=0, user=None):
         with Session(self.engine) as session:
-            document_service.delete_category(session, name, user_id=user or self.user)
+            return document_service.delete_category(session, name, documents, user_id=user or self.user)
 
     def category_events(self, user=None):
         with Session(self.engine) as session:
@@ -268,7 +268,6 @@ class CategoryTests(TreeTestCase):
         self.create_category("读书", user=self.other)
 
         document = self.create("第一篇", category="读书")
-        self.assert_http(409, self.delete_category, "读书")
         self.delete(document.id)
         self.assertEqual(self.categories(), ["读书"])
         self.delete_category("读书")
@@ -280,6 +279,40 @@ class CategoryTests(TreeTestCase):
         self.assertEqual([(e.event_type, e.details["category"]) for e in events],
                          [("category_created", "读书"), ("category_deleted", "读书")])
         self.assertTrue(all(e.task_id is None and e.document_id is None for e in events))
+
+    def test_delete_category_removes_its_documents(self) -> None:
+        parent = self.create("父", category="学习", content="# 一\n正文")
+        child = self.create("子", parent_id=parent.id)
+        grandchild = self.create("孙", parent_id=child.id)
+        kept = self.create("别的分类", category="工作")
+        others = self.create("别人的", category="学习", user=self.other)
+        # 确认时看到的笔记数不对（别处刚加了笔记）：拒绝，什么都不删
+        self.assert_http(409, self.delete_category, "学习", 2)
+        self.assertEqual(self.get(parent.id).title, "父")
+
+        deleted = self.delete_category("学习", 3)
+        self.assertEqual(sorted(deleted), sorted([parent.id, child.id, grandchild.id]))
+        for document_id in deleted:
+            self.assert_http(404, self.get, document_id)
+        self.assertEqual(self.categories(), ["工作"])
+        self.assertEqual(self.get(kept.id).title, "别的分类")
+        self.assertEqual(self.get(others.id, user=self.other).category, "学习")
+        self.assertEqual(self.categories(user=self.other), ["学习"])
+        self.assert_http(404, self.delete_category, "学习", 0)
+
+        # 每篇一条删除事件，分类事件最后写，共用分组键；留痕页合并成一行，代表事件是分类删除
+        documents = [e for e in self.events(parent.id, child.id, grandchild.id) if e.event_type == "document_deleted"]
+        [category_event] = [e for e in self.category_events() if e.event_type == "category_deleted"]
+        self.assertEqual(len(documents), 3)
+        self.assertEqual({e.group_key for e in documents}, {category_event.group_key})
+        self.assertEqual({e.details["operation"] for e in documents}, {"delete_category"})
+        self.assertEqual(category_event.details, {"category": "学习", "operation": "delete_category", "documents": 3})
+        self.assertGreater(category_event.id, max(e.id for e in documents))
+        with Session(self.engine) as session:
+            page = audit_service.page_events(session, user_id=self.user, page=1, page_size=10,
+                                             category="documents", grouped=True)
+        top = page.items[0]
+        self.assertEqual((top.event_type, top.group.operation, top.group.document_count), ("category_deleted", "delete_category", 3))
 
     def test_documents_register_their_category(self) -> None:
         document = self.create("一", category="学习")
@@ -489,7 +522,12 @@ class TreeApiTests(unittest.TestCase):
         self.assertEqual(self.client.post("/documents/categories", json={"name": " "}).status_code, 422)
         self.create(title="一", category="学习")
         self.assertEqual([c["name"] for c in self.client.get("/documents/categories").json()], ["读书", "学习"])
-        self.assertEqual(self.client.delete("/documents/categories", params={"name": "学习"}).status_code, 409)
-        self.assertEqual(self.client.delete("/documents/categories", params={"name": "读书"}).status_code, 204)
-        self.assertEqual(self.client.delete("/documents/categories", params={"name": "读书"}).status_code, 404)
+        delete = lambda name, documents: self.client.delete(
+            "/documents/categories", params={"name": name, "documents": documents}).status_code
+        self.assertEqual(self.client.delete("/documents/categories", params={"name": "学习"}).status_code, 422)
+        self.assertEqual(delete("学习", 0), 409)
+        self.assertEqual(delete("读书", 0), 204)
+        self.assertEqual(delete("读书", 0), 404)
         self.assertEqual([c["name"] for c in self.client.get("/documents/categories").json()], ["学习"])
+        self.assertEqual(delete("学习", 1), 204)
+        self.assertEqual((self.client.get("/documents/categories").json(), self.client.get("/documents/tree").json()), ([], []))

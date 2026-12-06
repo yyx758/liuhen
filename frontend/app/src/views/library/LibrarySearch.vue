@@ -6,6 +6,7 @@
 import { computed, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { api, type DocumentSearchGroup, type SearchHit } from '../../api'
+import { headingText } from '../../documentMarkdown'
 import { shortTime } from '../../library'
 import Icon from '../../components/Icon.vue'
 
@@ -73,7 +74,7 @@ function hitLink(hit: SearchHit) {
         <div v-for="group in results" :key="group.document.id" class="search-group">
           <RouterLink class="search-doc" :to="`/library/${group.document.id}`"><span v-if="group.document.category" class="tag blue"><Icon name="folder" :size="13" />{{ group.document.category }}</span><b>{{ group.document.title }}</b><span class="tiny">最后更新 · {{ shortTime(group.document.updated_at) }}</span></RouterLink>
           <RouterLink v-for="hit in group.hits" :key="hit.chunk_id" class="search-hit" :to="hitLink(hit)">
-            <span v-if="hit.heading_path.length" class="search-hit-path">{{ hit.heading_path.join(' > ') }}</span>
+            <span v-if="hit.heading_path.length" class="search-hit-path">{{ hit.heading_path.map(headingText).join(' > ') }}</span>
             <span class="search-hit-snippet"><template v-for="(part, index) in highlight(hit.snippet)" :key="index"><mark v-if="part.hit">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></span>
           </RouterLink>
         </div>

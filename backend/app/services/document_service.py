@@ -1,5 +1,5 @@
 """文档的增删改查与互链解析（spec 2.3、2.5），子笔记与分类重命名（spec-library-editor 1.4、1.5），
-以及分类的新建、删除（资料库改版 PRD D15 v0.5：空分类也保留）。
+以及分类的新建、删除（资料库改版 PRD D15 v0.5：空分类也保留；删除分类连同其中的笔记）。
 
 服务层负责校验后的业务规则、事务和审计；数据库读写在 document_repository。
 """
@@ -49,6 +49,7 @@ EXCERPT_CHARS = 120
 OP_MOVE = "move"
 OP_REPARENT_ON_DELETE = "reparent_on_delete"
 OP_RENAME_CATEGORY = "rename_category"
+OP_DELETE_CATEGORY = "delete_category"
 
 # advisory lock 的第一个参数区分用途，避免不同业务的锁互相等待。
 _LOCK_CREATE_KEY = 1  # 与任务创建共用"幂等键"这一类锁：键是全局唯一的 UUID，不会冲突
@@ -488,14 +489,34 @@ def create_category(session: Session, data: CategoryCreate, *, user_id: int) -> 
     return to_category_read(data.name, now)
 
 
-def delete_category(session: Session, name: str, *, user_id: int) -> None:
-    """只能删除空分类：分类下还有笔记时先移走或删除它们，避免一次误操作改到很多笔记。"""
+def delete_category(session: Session, name: str, expected_documents: int, *, user_id: int) -> list[int]:
+    """删除分类，连同分类下的全部笔记（子笔记与父笔记同分类，整棵子树一起删除）；返回删掉的笔记 ID。
+
+    expected_documents 是用户确认时看到的笔记数，与库里不一致（别处刚新建或移入了笔记）时拒绝，
+    避免删掉用户没看到的笔记。每篇笔记写一条删除事件，分类事件最后写，共用一个分组键，留痕页合并成一行。
+    图片不在这里删除，由清理任务处理（PRD D24）。"""
     with session.begin():
         _lock_user_documents(session, user_id)
-        if document_repository.get_category(session, name, user_id=user_id) is None:
+        category = document_repository.get_category(session, name, user_id=user_id)
+        documents = document_repository.list_by_category(session, name, user_id=user_id)
+        if category is None and not documents:
             raise HTTPException(404, CATEGORY_NOT_FOUND)
-        count = document_repository.count_in_category(session, name, user_id=user_id)
-        if count:
-            raise HTTPException(409, f"分类「{name}」下还有 {count} 篇笔记，移走或删除后才能删除分类")
+        if len(documents) != expected_documents:
+            raise HTTPException(409, f"分类「{name}」下现在有 {len(documents)} 篇笔记，与确认时不一致，请刷新后再删除")
+        group_key = str(uuid4()) if documents else None
+        deleted_ids = [document.id for document in documents]
+        for document in documents:
+            audit_service.record_document_event(
+                session, "document_deleted", document.id, user_id=user_id, group_key=group_key,
+                details={"before": _meta(document), "operation": OP_DELETE_CATEGORY},
+            )
+        # 片段由外键级联删除；同一分类内的父子一起删除，parent_id 的 ON DELETE SET NULL 不会留下孤儿。
+        document_repository.delete_by_category(session, name, user_id=user_id)
         document_repository.delete_category(session, name, user_id=user_id)
-        audit_service.record_category_event(session, "category_deleted", user_id=user_id, details={"category": name})
+        details: dict = {"category": name}
+        if documents:
+            details |= {"operation": OP_DELETE_CATEGORY, "documents": len(documents)}
+        audit_service.record_category_event(
+            session, "category_deleted", user_id=user_id, details=details, group_key=group_key,
+        )
+    return deleted_ids

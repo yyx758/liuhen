@@ -63,10 +63,8 @@ export function categoryMenuItems(name: string | null): MenuItem[] {
       { kind: 'label', label: '重命名分类（回车确定）' },
       { kind: 'input', value: name, maxlength: 30, placeholder: '分类名称', onSubmit: value => { void renameCategory(name, value) } },
     )
-    // 只能删除空分类：有笔记时先移走或删除它们（PRD D15 v0.5）
-    if (!findGroup(name)?.docs.length) {
-      items.push({ kind: 'separator' }, { label: '删除分类', icon: 'trash', danger: true, onSelect: () => { void deleteCategory(name) } })
-    }
+    // 删除分类连同其中的笔记，点了以后再确认
+    items.push({ kind: 'separator' }, { label: '删除分类', icon: 'trash', danger: true, onSelect: () => { void deleteCategory(name) } })
   }
   return items
 }
@@ -110,15 +108,24 @@ export function newCategoryMenuItems(): MenuItem[] {
   ]
 }
 
-/** 删除空分类；分类下还有笔记时后端返回 409。 */
+/** 删除分类，连同其中的全部笔记（含子笔记）。把确认时看到的笔记数发给后端，别处刚加了笔记时后端返回 409、什么都不删。 */
 export async function deleteCategory(name: string) {
+  const docs = findGroup(name)?.docs ?? []
+  const message = docs.length
+    ? `删除分类「${name}」？分类下的 ${docs.length} 篇笔记（含子笔记）会一起删除，删除后无法恢复。`
+    : `删除分类「${name}」？`
+  if (!window.confirm(message)) return
   try {
-    await api.deleteCategory(name)
+    await api.deleteCategory(name, docs.length)
+    for (const doc of docs) remove(doc.id)
     library.categories.delete(name)
-    state.toast = `已删除分类「${name}」。`
-    if (router.currentRoute.value.path === categoryPath(name)) await router.push('/library')
+    state.toast = docs.length ? `已删除分类「${name}」和其中的 ${docs.length} 篇笔记。` : `已删除分类「${name}」。`
+    const route = router.currentRoute.value
+    if (route.path === categoryPath(name) || docs.some(doc => route.params.id === String(doc.id))) await router.push('/library')
   } catch (error) {
     state.error = failure(error, '删除分类失败')
+    // 多半是别处改了这个分类：刷新目录，让下一次确认看到的是最新的笔记数
+    if (error instanceof ApiError && error.status === 409) void loadTree(true)
   }
 }
 

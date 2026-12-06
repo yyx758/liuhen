@@ -121,11 +121,14 @@ def list_by_category(session: Session, category: str, *, user_id: int) -> list[D
     return list(session.scalars(stmt).all())
 
 
-def count_in_category(session: Session, category: str, *, user_id: int) -> int:
-    stmt = select(func.count()).select_from(DocumentORM).where(
-        DocumentORM.category == category, DocumentORM.user_id == user_id
+def delete_by_category(session: Session, category: str, *, user_id: int) -> int:
+    """删除一个分类下的全部笔记；片段由外键级联删除。"""
+    stmt = (
+        delete(DocumentORM)
+        .where(DocumentORM.category == category, DocumentORM.user_id == user_id)
+        .execution_options(synchronize_session=False)
     )
-    return session.scalar(stmt) or 0
+    return session.execute(stmt).rowcount
 
 
 # ---------- 分类 ----------

@@ -81,9 +81,11 @@ def create_category(data: CategoryCreate, session: DbSession, user_id: CurrentUs
 def delete_category(
     session: DbSession,
     user_id: CurrentUserId,
-    name: str = Query(min_length=1, max_length=30, description="分类名称；只能删除没有笔记的空分类"),
+    name: str = Query(min_length=1, max_length=30, description="分类名称"),
+    documents: int = Query(ge=0, description="用户确认时看到的笔记数；与实际不一致时返回 409，不删除"),
 ) -> Response:
-    document_service.delete_category(session, name.strip(), user_id=user_id)
+    """删除分类，连同分类下的全部笔记（含子笔记）。"""
+    document_service.delete_category(session, name.strip(), documents, user_id=user_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

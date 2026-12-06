@@ -6,7 +6,7 @@ import type { Node as ProseNode } from '@milkdown/kit/prose/model'
 import type { EditorView, NodeView } from '@milkdown/kit/prose/view'
 import { NodeSelection, TextSelection } from '@milkdown/kit/prose/state'
 import { imageUrl } from '../api'
-import { imagePlaceholder, parseWikiTarget } from '../documentMarkdown'
+import { imagePlaceholder, imageWidth, imageWidthTitle, MIN_IMAGE_WIDTH, parseWikiTarget } from '../documentMarkdown'
 
 export type Rect = { left: number; right: number; top: number; bottom: number }
 export type ViewHooks = {
@@ -118,11 +118,14 @@ class RawView implements NodeView {
 export const rawView = (hooks: ViewHooks) => (node: ProseNode, _view: EditorView, getPos: () => number | undefined) =>
   new RawView(node, getPos, hooks)
 
-// ---------- 图片：下方的说明就是 alt（旧 D25） ----------
+// ---------- 图片：下方的说明就是 alt（旧 D25）；右下角拖拽调节宽度，存在 title 里 ----------
 
 class ImageView implements NodeView {
   dom: HTMLElement
   private img: HTMLImageElement
+  /** 包住图片和右下角的拖拽手柄，手柄按图片定位 */
+  private frame: HTMLElement
+  private handle: HTMLElement
   /** 不加载的图片（外链、未上传）和加载失败的图片显示的文字，与阅读页一致 */
   private placeholder: HTMLElement
   private caption: HTMLInputElement
@@ -146,6 +149,14 @@ class ImageView implements NodeView {
       this.placeholder.textContent = '图片无法显示'
     })
     this.img.addEventListener('load', () => this.dom.classList.remove('broken'))
+    this.handle = document.createElement('span')
+    this.handle.className = 'md-image-resize'
+    this.handle.title = '拖动调节大小，双击恢复原始大小'
+    this.handle.addEventListener('pointerdown', event => this.startResize(event))
+    this.handle.addEventListener('dblclick', event => { event.preventDefault(); this.setWidth(null) })
+    this.frame = document.createElement('span')
+    this.frame.className = 'md-image-frame'
+    this.frame.append(this.img, this.handle)
     this.placeholder = document.createElement('span')
     this.placeholder.className = 'image-missing'
     this.placeholder.addEventListener('click', () => this.select())
@@ -158,11 +169,11 @@ class ImageView implements NodeView {
       if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); this.leave(1) }
       if (event.key === 'ArrowUp' || event.key === 'Escape') { event.preventDefault(); this.leave(-1) }
     })
-    this.dom.append(this.img, this.placeholder, this.caption)
+    this.dom.append(this.frame, this.placeholder, this.caption)
     this.render()
   }
   private render() {
-    const { src, alt } = this.node.attrs as { src: string; alt: string }
+    const { src, alt, title } = this.node.attrs as { src: string; alt: string; title: string | null }
     // 只加载上传中的本地预览和站内图片；站内地址按部署的 API 前缀补全
     const placeholder = src.startsWith('blob:') ? null : imagePlaceholder(src, alt)
     const url = placeholder !== null ? '' : src.startsWith('blob:') ? src : imageUrl(src)
@@ -174,6 +185,8 @@ class ImageView implements NodeView {
     this.dom.classList.toggle('external', placeholder !== null)
     if (placeholder !== null) this.placeholder.textContent = placeholder
     this.img.alt = alt
+    const width = imageWidth(title)
+    this.img.style.width = width ? `${width}px` : ''
     if (document.activeElement !== this.caption) this.caption.value = alt
     this.dom.classList.toggle('uploading', src.startsWith('blob:'))
   }
@@ -187,6 +200,39 @@ class ImageView implements NodeView {
     const pos = this.getPos()
     if (pos === undefined) return
     this.view.dispatch(this.view.state.tr.setNodeAttribute(pos, 'alt', alt.replace(/[[\]\n]/g, '')))
+  }
+  /** 拖动右下角手柄：拖动中只改样式，松开时写一次 title，撤销一步就回到原来的大小。 */
+  private startResize(event: PointerEvent) {
+    if (event.button !== 0) return
+    event.preventDefault()
+    event.stopPropagation()
+    const startX = event.clientX
+    const startWidth = this.img.getBoundingClientRect().width
+    // 不超过正文宽度；CSS 的 max-width:100% 也会兜底
+    const maxWidth = Math.max(MIN_IMAGE_WIDTH, (this.dom.parentElement ?? this.view.dom).clientWidth)
+    let width = startWidth
+    this.handle.setPointerCapture(event.pointerId)
+    this.dom.classList.add('resizing')
+    const move = (moveEvent: PointerEvent) => {
+      width = Math.min(maxWidth, Math.max(MIN_IMAGE_WIDTH, startWidth + moveEvent.clientX - startX))
+      this.img.style.width = `${Math.round(width)}px`
+    }
+    const end = () => {
+      this.handle.removeEventListener('pointermove', move)
+      this.handle.removeEventListener('pointerup', end)
+      this.handle.removeEventListener('pointercancel', end)
+      this.dom.classList.remove('resizing')
+      if (Math.round(width) !== Math.round(startWidth)) this.setWidth(width)
+    }
+    this.handle.addEventListener('pointermove', move)
+    this.handle.addEventListener('pointerup', end)
+    this.handle.addEventListener('pointercancel', end)
+  }
+  /** null 表示恢复原始大小（去掉 title）。 */
+  private setWidth(width: number | null) {
+    const pos = this.getPos()
+    if (pos === undefined) return
+    this.view.dispatch(this.view.state.tr.setNodeAttribute(pos, 'title', width === null ? '' : imageWidthTitle(width)))
   }
   /** 从说明框回到正文：1 为图片之后，-1 为图片之前。 */
   private leave(direction: 1 | -1) {
@@ -205,8 +251,8 @@ class ImageView implements NodeView {
   }
   selectNode() { this.dom.classList.add('selected') }
   deselectNode() { this.dom.classList.remove('selected') }
-  /** 说明框里的按键、输入交给浏览器，不让 ProseMirror 处理。 */
-  stopEvent(event: Event) { return event.target === this.caption }
+  /** 说明框里的按键、输入和手柄上的拖动交给自己处理，不让 ProseMirror 处理。 */
+  stopEvent(event: Event) { return event.target === this.caption || event.target === this.handle }
   ignoreMutation() { return true }
 }
 

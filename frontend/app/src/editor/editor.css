@@ -38,6 +38,11 @@
 .lib-editor .md-image{display:inline-flex;flex-direction:column;max-width:100%;vertical-align:top;position:relative;margin:.35em 0}
 .lib-editor .md-image img{display:block;max-width:100%;height:auto;border-radius:6px;margin:0;transition:opacity .2s,filter .2s}
 .lib-editor .md-image.selected img{outline:2px solid var(--blue);outline-offset:2px}
+.lib-editor .md-image-frame{position:relative;display:block;max-width:100%;align-self:flex-start}
+.lib-editor .md-image-resize{position:absolute;right:-5px;bottom:-5px;width:12px;height:12px;border-radius:3px;background:#fff;border:2px solid var(--blue);cursor:nwse-resize;opacity:0;transition:opacity .15s;touch-action:none}
+.lib-editor .md-image:hover .md-image-resize,.lib-editor .md-image.selected .md-image-resize,.lib-editor .md-image.resizing .md-image-resize{opacity:1}
+.lib-editor .md-image.resizing img{outline:2px solid var(--blue);outline-offset:2px;transition:none}
+.lib-editor .md-image.external .md-image-resize,.lib-editor .md-image.broken .md-image-resize,.lib-editor .md-image.uploading .md-image-resize{display:none}
 .lib-editor .md-image .image-missing{display:none;align-self:flex-start}
 .lib-editor .md-image.external img,.lib-editor .md-image.broken img{display:none}
 .lib-editor .md-image.external .image-missing,.lib-editor .md-image.broken .image-missing{display:inline-block}

@@ -185,7 +185,7 @@ python -m backend.app.main
 | `DELETE /documents/{id}` | 删除笔记；请求头 `If-Match`；子笔记上移一级，在 `related` 里返回 |
 | `GET /documents/categories` | 本人全部分类（含没有笔记的空分类） |
 | `POST /documents/categories` | 新建分类（可以是空分类），已存在返回 409；每人最多 100 个 |
-| `DELETE /documents/categories?name=` | 删除空分类；分类下还有笔记时返回 409 |
+| `DELETE /documents/categories?name=&documents=` | 删除分类，连同分类下的全部笔记（含子笔记）；`documents` 是确认时看到的笔记数，与实际不一致时返回 409、不删除 |
 | `POST /documents/categories/rename` | 重命名分类（空分类也可以），新名称已存在时合并 |
 | `POST /documents/images`、`GET /documents/images/{public_id}` | 上传图片（请求体为图片原始字节）；读取本人的图片 |
 | `GET /audit/events/page` | 留痕页分页（`page`、`page_size`、`category`、`since`、`anchor_id`）；`grouped=true` 时同一编辑会话、同一次批量操作合并成一行，带 `group` 汇总 |

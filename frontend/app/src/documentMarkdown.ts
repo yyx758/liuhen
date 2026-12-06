@@ -154,7 +154,38 @@ parser.renderer.rules.wikilink = (tokens, index, _options, rawEnv) => {
   return docLinkHtml(env, parseWikiTarget(target!), alias.join('|') || target!)
 }
 
+/**
+ * 标题的显示文字：去掉 **加粗**、`代码`、链接等 Markdown 标记，与阅读页标题显示的文字一致（大纲、来源卡片、搜索结果）。
+ * heading_path 本身保留原文：定位小节要与后端切片逐字对上号（documentLocate.ts）。
+ */
+export function headingText(raw: string): string {
+  const [inline] = parser.parseInline(raw, {})
+  return plainText(inline?.children ?? []).replace(/\s+/g, ' ').trim() || raw
+}
+function plainText(tokens: Token[]): string {
+  return tokens.map(token => {
+    if (token.type === 'text' || token.type === 'code_inline') return token.content
+    if (token.type === 'image') return plainText(token.children ?? [])
+    if (token.type === 'softbreak' || token.type === 'hardbreak') return ' '
+    if (token.type === 'wikilink') {
+      const [target = '', ...alias] = String((token.meta as { inner: string }).inner).split('|')
+      return alias.join('|').trim() || target.trim()
+    }
+    return ''
+  }).join('')
+}
+
 export const isExternalImage = (src: string) => /^https?:\/\//i.test(src)
+
+/** 图片显示宽度存在 Markdown 图片的 title 里：`![说明](地址 "width=480")`（像素）。编辑器拖拽调节大小时写入。 */
+const IMAGE_WIDTH = /^width=(\d{1,4})$/
+export const MIN_IMAGE_WIDTH = 48
+export function imageWidth(title: string | null | undefined): number | null {
+  const match = IMAGE_WIDTH.exec(title?.trim() ?? '')
+  const width = match ? Number(match[1]) : 0
+  return width >= MIN_IMAGE_WIDTH ? width : null
+}
+export const imageWidthTitle = (width: number) => `width=${Math.max(MIN_IMAGE_WIDTH, Math.round(width))}`
 
 /**
  * 图片怎么显示：站内图片返回 null（照常加载），其余返回占位文字。阅读页和编辑器的图片视图共用。
@@ -171,7 +202,9 @@ parser.renderer.rules.image = (tokens, index, options, env, renderer) => {
   const src = String(token.attrGet('src') ?? '')
   const alt = renderer.renderInlineAsText(token.children || [], options, env)
   const placeholder = imagePlaceholder(src, alt)
-  if (placeholder === null) return `<img src="${escape(imageUrl(src))}" alt="${escape(alt)}" loading="lazy">`
+  const width = imageWidth(String(token.attrGet('title') ?? ''))
+  const size = width ? ` width="${width}"` : ''
+  if (placeholder === null) return `<img src="${escape(imageUrl(src))}" alt="${escape(alt)}"${size} loading="lazy">`
   if (isExternalImage(src)) return `<a href="${escape(src)}" target="_blank" rel="noopener noreferrer">${escape(placeholder)}</a>`
   return `<span class="image-missing">${escape(placeholder)}</span>`
 }
