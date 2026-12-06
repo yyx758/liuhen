@@ -1,7 +1,8 @@
-"""子笔记、目录、分类重命名与审计分组（spec-library-editor 1.4–1.7、1.9）。使用隔离数据库。"""
+"""子笔记、目录、分类（新建、删除、重命名）与审计分组（spec-library-editor 1.4–1.7、1.9；PRD D15 v0.5）。使用隔离数据库。"""
 
 import threading
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -15,7 +16,7 @@ from backend.app.db.isolated import create_user, isolated_engine
 from backend.app.db.session import get_db
 from backend.app.main import app
 from backend.app.models.operation_event import OperationEventORM
-from backend.app.schemas.document import CategoryRename, DocumentCreate, DocumentUpdate
+from backend.app.schemas.document import CategoryCreate, CategoryRename, DocumentCreate, DocumentUpdate
 from backend.app.services import audit_service, document_service
 
 
@@ -236,6 +237,93 @@ class DeleteAndRenameTests(TreeTestCase):
                 CategoryRename(**fields)
 
 
+class CategoryTests(TreeTestCase):
+    def categories(self, user=None):
+        with Session(self.engine) as session:
+            return [c.name for c in document_service.list_categories(session, user_id=user or self.user)]
+
+    def create_category(self, name, user=None):
+        with Session(self.engine) as session:
+            return document_service.create_category(session, CategoryCreate(name=name), user_id=user or self.user)
+
+    def delete_category(self, name, user=None):
+        with Session(self.engine) as session:
+            document_service.delete_category(session, name, user_id=user or self.user)
+
+    def category_events(self, user=None):
+        with Session(self.engine) as session:
+            return session.scalars(
+                select(OperationEventORM)
+                .where(OperationEventORM.user_id == (user or self.user), OperationEventORM.event_type.like("category%"))
+                .order_by(OperationEventORM.id)
+            ).all()
+
+    def test_empty_category_is_kept_until_deleted(self) -> None:
+        created = self.create_category(" 读书 ")
+        self.assertEqual(created.name, "读书")
+        self.assertEqual(self.categories(), ["读书"])
+        self.assertEqual(self.categories(user=self.other), [])
+        self.assert_http(409, self.create_category, "读书")
+        # 别人可以有同名分类
+        self.create_category("读书", user=self.other)
+
+        document = self.create("第一篇", category="读书")
+        self.assert_http(409, self.delete_category, "读书")
+        self.delete(document.id)
+        self.assertEqual(self.categories(), ["读书"])
+        self.delete_category("读书")
+        self.assertEqual(self.categories(), [])
+        self.assert_http(404, self.delete_category, "读书")
+        self.assertEqual(self.categories(user=self.other), ["读书"])
+
+        events = self.category_events()
+        self.assertEqual([(e.event_type, e.details["category"]) for e in events],
+                         [("category_created", "读书"), ("category_deleted", "读书")])
+        self.assertTrue(all(e.task_id is None and e.document_id is None for e in events))
+
+    def test_documents_register_their_category(self) -> None:
+        document = self.create("一", category="学习")
+        self.update(document.id, category="工作")
+        # 移走后原分类保留为空分类；只有显式新建、删除写分类事件
+        self.assertEqual(self.categories(), ["学习", "工作"])
+        self.assertEqual(self.category_events(), [])
+
+    def test_rename_empty_category_and_merge(self) -> None:
+        self.create_category("草稿")
+        with Session(self.engine) as session:
+            self.assertEqual(document_service.rename_category(
+                session, CategoryRename(old_name="草稿", new_name="想法"), user_id=self.user).related, [])
+        self.assertEqual(self.categories(), ["想法"])
+
+        document = self.create("一", category="学习")
+        with Session(self.engine) as session:
+            document_service.rename_category(session, CategoryRename(old_name="学习", new_name="想法"), user_id=self.user)
+        self.assertEqual(self.categories(), ["想法"])
+        self.assertEqual(self.get(document.id).category, "想法")
+
+        renamed = [e for e in self.category_events() if e.event_type == "category_renamed"]
+        self.assertEqual([(e.details["before"]["category"], e.details["after"]["category"], e.details["merged"])
+                          for e in renamed], [("草稿", "想法", False), ("学习", "想法", True)])
+        [document_event] = [e for e in self.events(document.id) if e.event_type == "document_updated"]
+        self.assertEqual(document_event.group_key, renamed[1].group_key)
+
+    def test_category_limit(self) -> None:
+        with patch.object(document_service, "CATEGORY_MAX_PER_USER", 2):
+            self.create_category("一")
+            self.create("笔记", category="二")
+            self.assert_http(409, self.create_category, "三")
+            self.assert_http(409, self.create, "笔记", category="三")
+            # 已有的分类不受上限影响
+            self.create("笔记", category="一")
+
+    def test_category_audit_is_listed_with_documents(self) -> None:
+        self.create_category("读书")
+        with Session(self.engine) as session:
+            page = audit_service.page_events(session, user_id=self.user, page=1, page_size=10,
+                                             category="documents", grouped=True)
+        self.assertEqual([item.event_type for item in page.items], ["category_created"])
+
+
 class TreeAndAuditTests(TreeTestCase):
     def test_tree_lists_metadata_of_own_documents_in_creation_order(self) -> None:
         parent = self.create("父", category="学习", content="很长的正文")
@@ -393,3 +481,15 @@ class TreeApiTests(unittest.TestCase):
             self.client.post("/documents/categories/rename", json={"old_name": "学习", "new_name": "复习"}).status_code,
             404,
         )
+
+    def test_category_routes(self) -> None:
+        created = self.client.post("/documents/categories", json={"name": "读书"})
+        self.assertEqual((created.status_code, created.json()["name"]), (201, "读书"))
+        self.assertEqual(self.client.post("/documents/categories", json={"name": "读书"}).status_code, 409)
+        self.assertEqual(self.client.post("/documents/categories", json={"name": " "}).status_code, 422)
+        self.create(title="一", category="学习")
+        self.assertEqual([c["name"] for c in self.client.get("/documents/categories").json()], ["读书", "学习"])
+        self.assertEqual(self.client.delete("/documents/categories", params={"name": "学习"}).status_code, 409)
+        self.assertEqual(self.client.delete("/documents/categories", params={"name": "读书"}).status_code, 204)
+        self.assertEqual(self.client.delete("/documents/categories", params={"name": "读书"}).status_code, 404)
+        self.assertEqual([c["name"] for c in self.client.get("/documents/categories").json()], ["学习"])

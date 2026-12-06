@@ -75,9 +75,10 @@ class DocumentsApiTests(unittest.TestCase):
         self.assertEqual(group["hits"][0]["matched_queries"], ["看门狗"])
         self.assertEqual(self.client.get("/documents/tree").status_code, 200)
         self.assertEqual(self.client.get("/documents/images/" + "0" * 32).status_code, 404)
-        # 旧的列表和分类接口已删除，目录统一走 /documents/tree（spec-library-editor 4.2）
+        # 旧的列表接口已删除，目录统一走 /documents/tree（spec-library-editor 4.2）；
+        # /documents/categories 是分类表的列表（PRD D15 v0.5），不能被 /{document_id} 抢先匹配
         self.assertEqual(self.client.get("/documents").status_code, 405)
-        self.assertEqual(self.client.get("/documents/categories").status_code, 422)
+        self.assertEqual(self.client.get("/documents/categories").status_code, 200)
         self.assertEqual(self.client.get("/documents/not-a-number").status_code, 422)
 
     def test_search_groups_hits_by_document_and_validates_queries(self) -> None:

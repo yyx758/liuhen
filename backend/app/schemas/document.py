@@ -125,6 +125,27 @@ class DocumentChanges(BaseModel):
     related: list[DocumentTreeItem]
 
 
+class CategoryCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        cleaned = _clean_category(value)
+        if cleaned is None:
+            raise ValueError("分类名称不能为空")
+        return cleaned
+
+
+class CategoryRead(BaseModel):
+    """用户的分类（资料库改版 PRD D15 v0.5），含还没有笔记的空分类。"""
+
+    name: str
+    created_at: datetime
+
+
 class CategoryRename(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

@@ -1,4 +1,5 @@
-"""文档的增删改查与互链解析（spec 2.3、2.5），以及子笔记与分类重命名（spec-library-editor 1.4、1.5）。
+"""文档的增删改查与互链解析（spec 2.3、2.5），子笔记与分类重命名（spec-library-editor 1.4、1.5），
+以及分类的新建、删除（资料库改版 PRD D15 v0.5：空分类也保留）。
 
 服务层负责校验后的业务规则、事务和审计；数据库读写在 document_repository。
 """
@@ -15,12 +16,14 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from backend.app.config.clock import now_utc
-from backend.app.config.settings import DOCUMENT_MAX_DEPTH, DOCUMENT_MAX_PER_USER, USER_TIMEZONE
+from backend.app.config.settings import CATEGORY_MAX_PER_USER, DOCUMENT_MAX_DEPTH, DOCUMENT_MAX_PER_USER, USER_TIMEZONE
 from backend.app.models.document import DocumentORM
 from backend.app.models.request import DocumentCreateRequestORM
 from backend.app.repositories import document_repository
 from backend.app.repositories.document_repository import DocumentNode
 from backend.app.schemas.document import (
+    CategoryCreate,
+    CategoryRead,
     CategoryRename,
     DocumentChanges,
     DocumentCreate,
@@ -39,6 +42,7 @@ NOT_FOUND = "文档不存在"
 STALE_VERSION = "文档已在别处修改，请刷新后再改"
 NO_CHANGE = "修改前后没有变化"
 PARENT_NOT_FOUND = "父笔记不存在"
+CATEGORY_NOT_FOUND = "分类不存在"
 EXCERPT_CHARS = 120
 
 # 审计 details.operation：一次请求改到多篇笔记或改了结构时写入，留痕页据此合并显示。
@@ -256,6 +260,8 @@ def create_document(
             category = parent.category
 
         now = now_utc()
+        if category is not None:
+            _ensure_category(session, category, user_id=user_id, now=now)
         document = document_repository.insert_document(session, DocumentORM(
             user_id=user_id,
             title=data.title,
@@ -337,6 +343,8 @@ def update_document(
             raise HTTPException(409, NO_CHANGE)
 
         now = now_utc()
+        if values.get("category") is not None:
+            _ensure_category(session, values["category"], user_id=user_id, now=now)
         values["updated_at"] = now
         if "content" in values:
             values["content_hash"] = _hash(values["content"])
@@ -410,16 +418,30 @@ def delete_document(
 
 
 def rename_category(session: Session, data: CategoryRename, *, user_id: int) -> DocumentChanges:
-    """把一个分类下的所有笔记改为新分类名；新名称已存在时合并进去（资料库改版 PRD D15、Q1）。"""
+    """把一个分类改名，分类下所有笔记的分类一起改；新名称已存在时合并进去（资料库改版 PRD D15、Q1）。
+    空分类也可以改名。分类事件先写，与改到的笔记事件共用一个分组键，留痕页合并成一行。"""
     if data.old_name == data.new_name:
         raise HTTPException(409, NO_CHANGE)
     with session.begin():
         _lock_user_documents(session, user_id)
+        category = document_repository.get_category(session, data.old_name, user_id=user_id)
         documents = document_repository.list_by_category(session, data.old_name, user_id=user_id)
-        if not documents:
-            raise HTTPException(404, "分类不存在")
+        if category is None and not documents:
+            raise HTTPException(404, CATEGORY_NOT_FOUND)
         group_key = str(uuid4())
         now = now_utc()
+        merged = document_repository.get_category(session, data.new_name, user_id=user_id) is not None
+        if category is not None and merged:
+            document_repository.delete_category(session, data.old_name, user_id=user_id)
+        elif category is not None:
+            category.name = data.new_name
+        else:
+            _ensure_category(session, data.new_name, user_id=user_id, now=now)
+        audit_service.record_category_event(
+            session, "category_renamed", user_id=user_id, group_key=group_key,
+            details={"before": {"category": data.old_name}, "after": {"category": data.new_name},
+                     "operation": OP_RENAME_CATEGORY, "merged": merged, "documents": len(documents)},
+        )
         related = [
             _update_related(
                 session, document, {"category": data.new_name, "updated_at": now},
@@ -428,3 +450,52 @@ def rename_category(session: Session, data: CategoryRename, *, user_id: int) -> 
             for document in documents
         ]
     return DocumentChanges(related=related)
+
+
+# ---------- 分类（资料库改版 PRD D15 v0.5） ----------
+
+def _ensure_category(session: Session, name: str, *, user_id: int, now: datetime) -> None:
+    """笔记用到的分类必须在分类表里；新分类受每人上限约束。调用方已持有用户级咨询锁。"""
+    if document_repository.get_category(session, name, user_id=user_id) is not None:
+        return
+    if document_repository.count_categories(session, user_id=user_id) >= CATEGORY_MAX_PER_USER:
+        raise HTTPException(409, f"分类最多 {CATEGORY_MAX_PER_USER} 个，请先删除不用的空分类")
+    document_repository.ensure_category(session, name, user_id=user_id, created_at=now)
+
+
+def to_category_read(name: str, created_at: datetime) -> CategoryRead:
+    return CategoryRead(name=name, created_at=_local(created_at))
+
+
+def list_categories(session: Session, *, user_id: int) -> list[CategoryRead]:
+    """本人全部分类，含空分类；按新建顺序。"""
+    return [
+        to_category_read(category.name, category.created_at)
+        for category in document_repository.list_categories(session, user_id=user_id)
+    ]
+
+
+def create_category(session: Session, data: CategoryCreate, *, user_id: int) -> CategoryRead:
+    with session.begin():
+        _lock_user_documents(session, user_id)
+        if document_repository.get_category(session, data.name, user_id=user_id) is not None:
+            raise HTTPException(409, f"分类「{data.name}」已经有了")
+        now = now_utc()
+        _ensure_category(session, data.name, user_id=user_id, now=now)
+        audit_service.record_category_event(
+            session, "category_created", user_id=user_id, details={"category": data.name},
+        )
+    return to_category_read(data.name, now)
+
+
+def delete_category(session: Session, name: str, *, user_id: int) -> None:
+    """只能删除空分类：分类下还有笔记时先移走或删除它们，避免一次误操作改到很多笔记。"""
+    with session.begin():
+        _lock_user_documents(session, user_id)
+        if document_repository.get_category(session, name, user_id=user_id) is None:
+            raise HTTPException(404, CATEGORY_NOT_FOUND)
+        count = document_repository.count_in_category(session, name, user_id=user_id)
+        if count:
+            raise HTTPException(409, f"分类「{name}」下还有 {count} 篇笔记，移走或删除后才能删除分类")
+        document_repository.delete_category(session, name, user_id=user_id)
+        audit_service.record_category_event(session, "category_deleted", user_id=user_id, details={"category": name})

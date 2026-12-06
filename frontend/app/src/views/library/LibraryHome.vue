@@ -52,7 +52,7 @@ function onFiles(event: Event) {
           <button type="button" class="lib-title-action" aria-haspopup="menu" @click="openMenu($event.currentTarget as Element, newCategoryMenuItems())"><Icon name="plus" :size="13" />新建分类</button>
         </div>
         <!-- 没有笔记时也显示"我的分类"和"新建分类"，下面放空状态 -->
-        <div v-if="library.loaded && !library.items.size" class="empty-state library-empty">
+        <div v-if="library.loaded && !library.items.size && !categoryGroups.length" class="empty-state library-empty">
           <div class="empty-symbol"><Icon name="book" :size="23" /></div><h3>还没有笔记</h3><p>写一篇，或者导入一个 .md 文件（可同时选择它引用的图片）；也可以先新建一个分类。</p>
           <div class="library-empty-actions"><button class="solid" type="button" @click="newDocument()">新建笔记</button></div>
         </div>
@@ -66,7 +66,8 @@ function onFiles(event: Event) {
               <span class="lib-cat-count">{{ group.docs.length }} 篇</span>
               <button type="button" class="lib-icon-btn lib-cat-add" :title="`在「${group.name ?? '未分类'}」新建`" :aria-label="`在「${group.name ?? '未分类'}」新建`" @click="newDocument({ category: group.name })"><Icon name="plus" :size="15" /></button>
             </div>
-            <ul class="lib-cat-docs">
+            <p v-if="!group.docs.length" class="lib-cat-empty">还没有笔记</p>
+            <ul v-else class="lib-cat-docs">
               <li v-for="doc in sortByUpdated(group.docs).slice(0, 3)" :key="doc.id">
                 <RouterLink :to="`/library/${doc.id}`"><span class="lib-doc-name">{{ doc.title }}</span><span class="lib-time">{{ shortTime(doc.updated_at) }}</span></RouterLink>
               </li>

@@ -183,7 +183,10 @@ python -m backend.app.main
 | `GET /documents/{id}` | 笔记全文、小节目录和互链解析结果 |
 | `PATCH /documents/{id}` | 修改标题、正文、分类或父笔记（移动）；请求头 `If-Match`，可选 `X-Edit-Session`；改分类时整棵子树跟着改，被连带修改的笔记在 `related` 里返回 |
 | `DELETE /documents/{id}` | 删除笔记；请求头 `If-Match`；子笔记上移一级，在 `related` 里返回 |
-| `POST /documents/categories/rename` | 重命名分类，新名称已存在时合并 |
+| `GET /documents/categories` | 本人全部分类（含没有笔记的空分类） |
+| `POST /documents/categories` | 新建分类（可以是空分类），已存在返回 409；每人最多 100 个 |
+| `DELETE /documents/categories?name=` | 删除空分类；分类下还有笔记时返回 409 |
+| `POST /documents/categories/rename` | 重命名分类（空分类也可以），新名称已存在时合并 |
 | `POST /documents/images`、`GET /documents/images/{public_id}` | 上传图片（请求体为图片原始字节）；读取本人的图片 |
 | `GET /audit/events/page` | 留痕页分页（`page`、`page_size`、`category`、`since`、`anchor_id`）；`grouped=true` 时同一编辑会话、同一次批量操作合并成一行，带 `group` 汇总 |
 | `GET /audit/summary` | 留痕页的概览数字 |

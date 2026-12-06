@@ -265,6 +265,9 @@ export type DocumentTreeItem = {
   updated_at: string
 }
 
+/** 用户的分类，含还没有笔记的空分类（GET /documents/categories，资料库改版 PRD D15 v0.5）。 */
+export type CategoryRead = { name: string; created_at: string }
+
 /** 一次请求里被连带修改的其他笔记：子树改分类、删除时上移、重命名分类。 */
 export type DocumentChanges = { related: DocumentTreeItem[] }
 
@@ -475,6 +478,9 @@ export const api = {
     return request<DocumentSearchGroup[]>(`/documents/search?${params}`)
   },
   documentTree: () => request<DocumentTreeItem[]>('/documents/tree'),
+  documentCategories: () => request<CategoryRead[]>('/documents/categories'),
+  createCategory: (name: string) => request<CategoryRead>('/documents/categories', { method: 'POST', body: JSON.stringify({ name }) }),
+  deleteCategory: (name: string) => request<void>(`/documents/categories?name=${encodeURIComponent(name)}`, { method: 'DELETE' }),
   renameCategory: (oldName: string, newName: string) => request<DocumentChanges>('/documents/categories/rename', {
     method: 'POST', body: JSON.stringify({ old_name: oldName, new_name: newName }),
   }),

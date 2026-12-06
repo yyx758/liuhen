@@ -32,7 +32,8 @@ const filters: { key: Filter; label: string }[] = [
   { key: 'cancelled', label: '已取消' },
   { key: 'documents', label: '文档' },
 ]
-const DOCUMENT_EVENTS = new Set(['document_created', 'document_updated', 'document_deleted'])
+// 分类事件（新建、重命名、删除分类）也归在"文档"下，不属于某篇笔记
+const DOCUMENT_EVENTS = new Set(['document_created', 'document_updated', 'document_deleted', 'category_created', 'category_renamed', 'category_deleted'])
 const isDocumentEvent = (event: AuditEvent) => DOCUMENT_EVENTS.has(event.event_type)
 /** 展开一组时最多列出的条数（接口上限）。 */
 const GROUP_LIMIT = 100
@@ -175,6 +176,8 @@ function metaIn(details: Record<string, unknown> | null | undefined, key: string
   const value = details?.[key]
   return value && typeof value === 'object' && !Array.isArray(value) ? value as DocMeta : {}
 }
+/** 分类事件 details.category 里的分类名。 */
+const categoryIn = (event: AuditEvent) => typeof event.details?.category === 'string' ? event.details.category : ''
 const changedIn = (event: AuditEvent) => Array.isArray(event.details?.changed) ? event.details.changed as string[] : []
 /** 结构操作：move（移动）、reparent_on_delete（删除时子笔记上移）、rename_category（重命名分类）；编辑会话为 null。 */
 function operationOf(event: AuditEvent): string | null {
@@ -242,7 +245,11 @@ function summaryLines(event: AuditEvent): string[] {
       return [`从「${place(before)}」到「${place(after)}」${others ? `，连带 ${others} 篇子笔记` : ''}`, ...extra]
     }
     case 'reparent_on_delete': return others ? [`${others} 篇子笔记移到上一级`] : []
-    case 'rename_category': return [`「${text(before.category)}」→「${text(after.category)}」，${group?.document_count ?? 1} 篇笔记`]
+    case 'rename_category': {
+      // 空分类改名只有一条分类事件，没有笔记
+      const count = group?.document_count ?? (event.document_id === null ? 0 : 1)
+      return [`「${text(before.category)}」→「${text(after.category)}」${count ? `，${count} 篇笔记` : ''}`]
+    }
   }
   if (!group) return documentChanges(event)
   // 编辑会话：前值取组内最早一条的 before，后值取最新一条的 after
@@ -261,6 +268,7 @@ function summaryLines(event: AuditEvent): string[] {
 function rowLink(event: AuditEvent): string | null {
   if (!isDocumentEvent(event)) return null
   if (operationOf(event) === 'rename_category') return categoryPath(metaIn(event.details, 'after').category ?? null)
+  if (event.event_type === 'category_created') return categoryPath(categoryIn(event))
   if (event.event_type === 'document_deleted' || event.document_id === null) return null
   return `/library/${event.document_id}`
 }
@@ -282,6 +290,9 @@ function description(event: AuditEvent) {
     document_created: `新建笔记「${title}」`,
     document_updated: `修改笔记「${title}」`,
     document_deleted: `删除笔记「${title}」`,
+    category_created: `新建分类「${categoryIn(event)}」`,
+    category_renamed: `重命名分类「${text(metaIn(event.details, 'before').category)}」→「${text(metaIn(event.details, 'after').category)}」`,
+    category_deleted: `删除分类「${categoryIn(event)}」`,
   }
   return labels[event.event_type] || `记录操作：${title}`
 }
@@ -305,7 +316,7 @@ function status(event: AuditEvent) {
   if (operation === 'move') return { label: '已移动', className: 'ok' }
   if (operation === 'rename_category') return { label: '已重命名', className: 'ok' }
   if (event.group?.has_created) return { label: '已创建', className: 'ok' }
-  const done: Record<string, string> = { task_created: '已创建', document_created: '已创建', document_updated: '已修改', document_deleted: '已删除' }
+  const done: Record<string, string> = { task_created: '已创建', document_created: '已创建', document_updated: '已修改', document_deleted: '已删除', category_created: '已创建', category_deleted: '已删除' }
   return { label: done[event.event_type] || '已执行', className: 'ok' }
 }
 function eventTime(value: string) {

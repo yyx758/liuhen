@@ -15,6 +15,8 @@ export type DraftDoc = { parentId: number | null; category: string | null; title
 
 export const library = reactive({
   items: new Map<number, DocumentTreeItem>(),
+  /** 全部分类名，含还没有笔记的空分类（PRD D15 v0.5）；笔记用到的分类也会加进来 */
+  categories: new Set<string>(),
   draft: null as DraftDoc | null,
   /** 正在编辑、保存失败的笔记：目录里在它旁边显示提示点（PRD 5.3） */
   saveFailed: null as number | null,
@@ -31,6 +33,7 @@ export function loadTree(force = false): Promise<void> {
   const userId = auth.user?.id ?? null
   if (library.userId !== userId) {
     library.items = new Map()
+    library.categories = new Set()
     library.loaded = false
     library.userId = userId
     Object.assign(libraryUi, readUi())
@@ -38,9 +41,10 @@ export function loadTree(force = false): Promise<void> {
   if (library.loaded && !force) return Promise.resolve()
   if (pending) return pending
   library.loading = true
-  pending = api.documentTree()
-    .then(items => {
+  pending = Promise.all([api.documentTree(), api.documentCategories()])
+    .then(([items, categories]) => {
       library.items = new Map(items.map(item => [item.id, item]))
+      library.categories = new Set(categories.map(category => category.name))
       library.loaded = true
       library.error = ''
     })
@@ -55,7 +59,11 @@ export function toTreeItem(doc: DocumentSummary | DocumentTreeItem): DocumentTre
     version: doc.version, created_at: doc.created_at, updated_at: doc.updated_at,
   }
 }
-export function upsert(doc: DocumentSummary | DocumentTreeItem) { library.items.set(doc.id, toTreeItem(doc)) }
+export function upsert(doc: DocumentSummary | DocumentTreeItem) {
+  library.items.set(doc.id, toTreeItem(doc))
+  // 后端在笔记新建、移到新分类时会补上分类记录，这里保持一致
+  if (doc.category) library.categories.add(doc.category)
+}
 export function applyRelated(related: DocumentTreeItem[] | undefined) { for (const item of related ?? []) upsert(item) }
 export function remove(id: number) { library.items.delete(id) }
 
@@ -74,9 +82,10 @@ export type CategoryGroup = {
   updatedAt: string
 }
 
-/** 按分类分组，分类名排序，"未分类"最后。 */
+/** 按分类分组，分类名排序，"未分类"最后；没有笔记的空分类也列出（docs 为空）。 */
 export const categoryGroups = computed<CategoryGroup[]>(() => {
   const groups = new Map<string, DocumentTreeItem[]>()
+  for (const name of library.categories) groups.set(name, [])
   for (const doc of allDocs.value) {
     const key = doc.category ?? ''
     if (!groups.has(key)) groups.set(key, [])

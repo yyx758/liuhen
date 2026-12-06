@@ -17,6 +17,8 @@ from backend.app.schemas.operation_event import (
 
 EventCategory = Literal["all", "failed", "cancelled", "documents"]
 DOCUMENT_EVENT_TYPES = ("document_created", "document_updated", "document_deleted")
+# 分类事件不属于某篇文档，在留痕页"文档"筛选里与文档事件一起显示。
+CATEGORY_EVENT_TYPES = ("category_created", "category_renamed", "category_deleted")
 
 
 def record_event(
@@ -54,6 +56,19 @@ def record_document_event(
         session, event_type, user_id=user_id, document_id=document_id, details=details,
         request_id=request_id, group_key=group_key,
     )
+
+
+def record_category_event(
+    session: Session,
+    event_type: str,
+    *,
+    user_id: int,
+    details: dict,
+    group_key: str | None = None,
+) -> None:
+    """新建、重命名、删除分类（资料库改版 PRD D15 v0.5）；details 里记分类名。
+    重命名时与改到的笔记事件共用 group_key，留痕页合并成一行。"""
+    _add_event(session, event_type, user_id=user_id, details=details, group_key=group_key)
 
 
 def _add_event(
@@ -118,7 +133,7 @@ def _event_conditions(
     elif category == "cancelled":
         conditions.append(OperationEventORM.event_type == "proposal_cancelled")
     elif category == "documents":
-        conditions.append(OperationEventORM.event_type.in_(DOCUMENT_EVENT_TYPES))
+        conditions.append(OperationEventORM.event_type.in_(DOCUMENT_EVENT_TYPES + CATEGORY_EVENT_TYPES))
     return conditions
 
 

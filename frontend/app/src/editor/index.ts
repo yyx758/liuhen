@@ -15,13 +15,13 @@ import { htmlSchema, imageSchema, insertHrCommand } from '@milkdown/kit/preset/c
 import { insertTableCommand } from '@milkdown/kit/preset/gfm'
 import { $view, callCommand, getMarkdown } from '@milkdown/kit/utils'
 import { Fragment, Slice, type MarkType, type Node as ProseNode, type NodeType, type ResolvedPos } from '@milkdown/kit/prose/model'
-import { TextSelection, type Command, type EditorState } from '@milkdown/kit/prose/state'
+import { Selection, TextSelection, type Command, type EditorState } from '@milkdown/kit/prose/state'
 import type { EditorView } from '@milkdown/kit/prose/view'
 import { exitCode, lift, setBlockType, toggleMark, wrapIn } from '@milkdown/kit/prose/commands'
 import { liftListItem } from '@milkdown/kit/prose/schema-list'
 import { redo, redoDepth, undo, undoDepth } from '@milkdown/kit/prose/history'
 import { basicSetup } from 'codemirror'
-import { keymap as cmKeymap } from '@codemirror/view'
+import { keymap as cmKeymap, type EditorView as CodeMirrorView } from '@codemirror/view'
 import { Prec } from '@codemirror/state'
 import { defaultKeymap, indentWithTab } from '@codemirror/commands'
 import { syntaxHighlighting } from '@codemirror/language'
@@ -175,6 +175,40 @@ function exitOnDoubleEnter(getView: () => EditorView) {
   }]))
 }
 
+/**
+ * 正文开头是代码块、表格、列表、引用时，它前面没有能放光标的位置，就没法在最前面写字。
+ * 光标在正文第一个文本块的第一行按 ↑（或在开头按 ←）时，在最前面插入一个空段落并把光标移过去（类似 Typora）。
+ * 返回 false 表示不需要插入（前面还有能放光标的文本块，或第一块本来就是段落、标题），按键照常处理。
+ */
+function insertLeadingParagraph(view: EditorView): boolean {
+  const { state } = view
+  const { $from, empty } = state.selection
+  const first = state.doc.firstChild
+  const paragraph = state.schema.nodes.paragraph
+  if (!empty || !first || !paragraph || !$from.parent.isTextblock || $from.depth < 1) return false
+  if (first.type === paragraph || first.type.name === 'heading') return false
+  // 当前文本块之前已经有能放光标的位置：交给默认的上移
+  if (Selection.findFrom(state.doc.resolve($from.before()), -1, true)) return false
+  const tr = state.tr.insert(0, paragraph.create())
+  tr.setSelection(TextSelection.create(tr.doc, 1))
+  view.dispatch(tr.scrollIntoView())
+  view.focus()
+  return true
+}
+
+/** 代码块里由 CodeMirror 处理按键：光标在第一行按 ↑、在最开头按 ← 时，尝试在正文最前面插入段落。 */
+function leadingParagraphFromCode(getView: () => EditorView) {
+  const run = (atEdge: (cm: CodeMirrorView) => boolean) => (cm: CodeMirrorView) => {
+    const { main } = cm.state.selection
+    if (!main.empty || !atEdge(cm)) return false
+    return insertLeadingParagraph(getView())
+  }
+  return Prec.highest(cmKeymap.of([
+    { key: 'ArrowUp', run: run(cm => cm.state.doc.lineAt(cm.state.selection.main.head).number === 1) },
+    { key: 'ArrowLeft', run: run(cm => cm.state.selection.main.head === 0) },
+  ]))
+}
+
 // ---------- 当前格式 ----------
 
 function blockKind(state: EditorState): BlockKind {
@@ -250,6 +284,9 @@ export async function createMarkdownEditor(root: HTMLElement, markdown: string, 
   let destroyed = false
   const blobs: string[] = []
   const getView = () => view!
+  // 关掉浏览器拼写检查：笔记里的英文多是代码、命令和标识符，满屏红色波浪线（与标题输入框一致）。
+  // spellcheck 属性会被子元素继承，设在根元素上就覆盖了整个编辑区。
+  root.spellcheck = false
 
   const computeActive = (state: EditorState): ActiveState => {
     const marks = state.schema.marks
@@ -294,6 +331,7 @@ export async function createMarkdownEditor(root: HTMLElement, markdown: string, 
         ...prev,
         extensions: [
           exitOnDoubleEnter(getView),
+          leadingParagraphFromCode(getView),
           cmKeymap.of(defaultKeymap.concat(indentWithTab)),
           basicSetup,
           // 与阅读态共用 tok-* 类名（spec 3.7），颜色写在 editor.css
@@ -489,6 +527,9 @@ export async function createMarkdownEditor(root: HTMLElement, markdown: string, 
       const key = event.key.toLowerCase()
       if (mod && event.shiftKey && !event.altKey && key === 'x') { toggleMarkKind('strike'); return true }
       if (mod && !event.shiftKey && !event.altKey && key === 'k') { hooks.onLinkShortcut(); return true }
+      const plain = !mod && !event.shiftKey && !event.altKey
+      if (plain && event.key === 'ArrowUp' && current.endOfTextblock('up') && insertLeadingParagraph(current)) return true
+      if (plain && event.key === 'ArrowLeft' && current.state.selection.$from.parentOffset === 0 && insertLeadingParagraph(current)) return true
       return codeBlockEnter(current, event)
     },
     handlePaste(current, event) {

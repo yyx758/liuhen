@@ -44,6 +44,26 @@ class DocumentORM(Base):
     )
 
 
+class DocumentCategoryORM(Base):
+    """用户的分类（资料库 PRD D15 v0.5）：没有笔记的空分类也保留，直到用户删除它。
+
+    笔记上的 documents.category 仍是分类名文字；笔记新建或移到某个分类时由服务层补上这一行，
+    重命名分类时两边一起改。不加外键：两边的一致由服务层在同一事务里维护。
+    """
+
+    __tablename__ = "document_categories"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    name: Mapped[str] = mapped_column(String(30), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "name", name="uq_document_categories_user_id_name"),
+        CheckConstraint("char_length(btrim(name)) > 0", name="ck_document_categories_name_not_blank"),
+    )
+
+
 class DocumentChunkORM(Base):
     """片段是派生数据，每次保存文档整篇重建；id、seq、偏移量只对当前版本有效。"""
 

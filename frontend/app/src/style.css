@@ -366,6 +366,7 @@ mark.doc-hit{background:#ffe066;color:inherit;border-radius:2px;animation:doc-hi
 .lib-cat-add{opacity:0;transition:opacity .15s}
 .lib-cat-card:hover .lib-cat-add,.lib-cat-add:focus-visible{opacity:1}
 .lib-cat-docs{list-style:none;margin:0;padding:0;flex:1}
+.lib-cat-empty{flex:1;margin:2px 0 0;padding:7px 8px;font-size:12.5px;color:#8995a9}
 .lib-cat-docs a{display:flex;align-items:center;gap:10px;padding:7px 8px 7px 20px;border-radius:6px;font-size:13px;color:#3a4863;text-decoration:none;position:relative}
 .lib-cat-docs a::before{content:"";position:absolute;left:8px;top:50%;width:4px;height:4px;border-radius:50%;background:#b3bdcd;transform:translateY(-50%)}
 .lib-cat-docs a:hover{background:#f1f4f9;color:var(--ink)}

@@ -1,6 +1,6 @@
 """资料库接口（spec 2.8）。
 
-静态路径（/search、/categories/rename、/tree、/images）必须声明在 /{document_id} 之前：FastAPI 按声明顺序匹配，
+静态路径（/search、/categories、/categories/rename、/tree、/images）必须声明在 /{document_id} 之前：FastAPI 按声明顺序匹配，
 "/documents/search" 如果先匹配到 /{document_id}，会因为 "search" 不是整数直接返回 422。
 """
 
@@ -11,6 +11,8 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, R
 from backend.app.api.deps import CurrentUserId, DbSession
 from backend.app.config.settings import IMAGE_MAX_BYTES
 from backend.app.schemas.document import (
+    CategoryCreate,
+    CategoryRead,
     CategoryRename,
     DocumentChanges,
     DocumentCreate,
@@ -62,6 +64,27 @@ def search_documents(
             groups[hit.document_id] = DocumentSearchGroup(document=summaries[hit.document_id], hits=[])
         groups[hit.document_id].hits.append(hit)
     return list(groups.values())
+
+
+@router.get("/categories", response_model=list[CategoryRead])
+def list_categories(session: DbSession, user_id: CurrentUserId) -> list[CategoryRead]:
+    """本人全部分类，含还没有笔记的空分类（资料库改版 PRD D15 v0.5）。"""
+    return document_service.list_categories(session, user_id=user_id)
+
+
+@router.post("/categories", response_model=CategoryRead, status_code=status.HTTP_201_CREATED)
+def create_category(data: CategoryCreate, session: DbSession, user_id: CurrentUserId) -> CategoryRead:
+    return document_service.create_category(session, data, user_id=user_id)
+
+
+@router.delete("/categories", status_code=status.HTTP_204_NO_CONTENT)
+def delete_category(
+    session: DbSession,
+    user_id: CurrentUserId,
+    name: str = Query(min_length=1, max_length=30, description="分类名称；只能删除没有笔记的空分类"),
+) -> Response:
+    document_service.delete_category(session, name.strip(), user_id=user_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post("/categories/rename", response_model=DocumentChanges)

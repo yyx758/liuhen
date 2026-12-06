@@ -10,9 +10,10 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import delete, exists, func, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, undefer
 
-from backend.app.models.document import DocumentChunkORM, DocumentImageORM, DocumentORM
+from backend.app.models.document import DocumentCategoryORM, DocumentChunkORM, DocumentImageORM, DocumentORM
 from backend.app.services.document_chunker import Chunk, build_search_text
 from backend.app.services.document_search import like_pattern
 
@@ -118,6 +119,45 @@ def list_by_category(session: Session, category: str, *, user_id: int) -> list[D
         .order_by(DocumentORM.id)
     )
     return list(session.scalars(stmt).all())
+
+
+def count_in_category(session: Session, category: str, *, user_id: int) -> int:
+    stmt = select(func.count()).select_from(DocumentORM).where(
+        DocumentORM.category == category, DocumentORM.user_id == user_id
+    )
+    return session.scalar(stmt) or 0
+
+
+# ---------- 分类 ----------
+
+def list_categories(session: Session, *, user_id: int) -> list[DocumentCategoryORM]:
+    stmt = select(DocumentCategoryORM).where(DocumentCategoryORM.user_id == user_id).order_by(DocumentCategoryORM.id)
+    return list(session.scalars(stmt).all())
+
+
+def get_category(session: Session, name: str, *, user_id: int) -> DocumentCategoryORM | None:
+    stmt = select(DocumentCategoryORM).where(DocumentCategoryORM.user_id == user_id, DocumentCategoryORM.name == name)
+    return session.scalar(stmt)
+
+
+def count_categories(session: Session, *, user_id: int) -> int:
+    stmt = select(func.count()).select_from(DocumentCategoryORM).where(DocumentCategoryORM.user_id == user_id)
+    return session.scalar(stmt) or 0
+
+
+def ensure_category(session: Session, name: str, *, user_id: int, created_at: datetime) -> bool:
+    """分类不存在时补上一行；返回是否新插入。调用方已持有用户级咨询锁，ON CONFLICT 只是兜底。"""
+    stmt = (
+        pg_insert(DocumentCategoryORM)
+        .values(user_id=user_id, name=name, created_at=created_at)
+        .on_conflict_do_nothing(constraint="uq_document_categories_user_id_name")
+    )
+    return session.execute(stmt).rowcount == 1
+
+
+def delete_category(session: Session, name: str, *, user_id: int) -> int:
+    stmt = delete(DocumentCategoryORM).where(DocumentCategoryORM.user_id == user_id, DocumentCategoryORM.name == name)
+    return session.execute(stmt).rowcount
 
 
 def count_documents(session: Session, *, user_id: int) -> int:

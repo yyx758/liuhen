@@ -6,7 +6,7 @@
 import { reactive } from 'vue'
 import { api, ApiError, type DocumentChange } from './api'
 import { decodeMarkdown, findImageRefs, matchImages, rewriteRefs, titleFromFileName, type ImageRef } from './documentImport'
-import { applyRelated, categoryPath, childrenOf, depth, library, loadTree, MAX_DEPTH, remove, upsert } from './library'
+import { applyRelated, categoryPath, childrenOf, depth, findGroup, library, loadTree, MAX_DEPTH, remove, upsert } from './library'
 import { router } from './router'
 import { state } from './state'
 
@@ -63,6 +63,10 @@ export function categoryMenuItems(name: string | null): MenuItem[] {
       { kind: 'label', label: '重命名分类（回车确定）' },
       { kind: 'input', value: name, maxlength: 30, placeholder: '分类名称', onSubmit: value => { void renameCategory(name, value) } },
     )
+    // 只能删除空分类：有笔记时先移走或删除它们（PRD D15 v0.5）
+    if (!findGroup(name)?.docs.length) {
+      items.push({ kind: 'separator' }, { label: '删除分类', icon: 'trash', danger: true, onSelect: () => { void deleteCategory(name) } })
+    }
   }
   return items
 }
@@ -78,24 +82,44 @@ export function newDocument({ category = null, parentId = null, title = '' }: { 
   void router.push({ path: '/library/new', query })
 }
 
-/**
- * 新建分类：分类是笔记上的文字，没有笔记的空分类不保存（PRD D15），
- * 所以直接进入这个分类下的新建页，第一篇笔记保存后分类就出现在目录里。
- */
-export function newCategory(value: string) {
+/** 新建分类（PRD D15 v0.5）：保存到后端，空分类也会留在目录里；建好后打开分类页。 */
+export async function newCategory(value: string) {
   const name = value.trim()
   if (!name) return
-  const exists = [...library.items.values()].some(doc => doc.category === name)
-  state.toast = exists ? `「${name}」已经有了，在这个分类下新建笔记。` : `写好第一篇笔记后，分类「${name}」就会出现在目录里。`
-  newDocument({ category: name })
+  if (library.categories.has(name)) {
+    state.toast = `「${name}」已经有了。`
+  } else {
+    try {
+      await api.createCategory(name)
+      state.toast = `已新建分类「${name}」。`
+    } catch (error) {
+      // 在别的页面已经建过：刷新目录后照样打开它
+      if (!(error instanceof ApiError && error.status === 409)) { state.error = error instanceof Error ? error.message : '新建分类失败'; return }
+      void loadTree(true)
+    }
+    library.categories.add(name)
+  }
+  await router.push(categoryPath(name))
 }
 
 /** "新建分类…"菜单：输入名称后回车。 */
 export function newCategoryMenuItems(): MenuItem[] {
   return [
-    { kind: 'label', label: '新建分类：输入名称后回车，接着写这个分类的第一篇笔记' },
-    { kind: 'input', placeholder: '新分类名称', maxlength: 30, onSubmit: newCategory },
+    { kind: 'label', label: '新建分类：输入名称后回车' },
+    { kind: 'input', placeholder: '新分类名称', maxlength: 30, onSubmit: value => { void newCategory(value) } },
   ]
+}
+
+/** 删除空分类；分类下还有笔记时后端返回 409。 */
+export async function deleteCategory(name: string) {
+  try {
+    await api.deleteCategory(name)
+    library.categories.delete(name)
+    state.toast = `已删除分类「${name}」。`
+    if (router.currentRoute.value.path === categoryPath(name)) await router.push('/library')
+  } catch (error) {
+    state.error = failure(error, '删除分类失败')
+  }
 }
 
 /** 导入一个 .md（可同时选它引用的图片）：上传图片、替换引用后直接创建，再进入编辑态（旧 D20、D23 的规则，spec 3.6）。 */
@@ -181,8 +205,10 @@ export async function renameCategory(oldName: string, newName: string) {
   if (!name || name === oldName) return
   try {
     const { related } = await api.renameCategory(oldName, name)
+    library.categories.delete(oldName)
+    library.categories.add(name)
     applyRelated(related)
-    state.toast = `已把 ${related.length} 篇笔记移到「${name}」。`
+    state.toast = related.length ? `已把 ${related.length} 篇笔记移到「${name}」。` : `分类已改名为「${name}」。`
     if (router.currentRoute.value.path === categoryPath(oldName)) await router.replace(categoryPath(name))
   } catch (error) {
     state.error = failure(error, '重命名失败')
