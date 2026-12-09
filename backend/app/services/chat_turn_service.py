@@ -7,7 +7,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 from sqlalchemy import select, text
 
-from backend.app.agent.document_sources import build_sources, chars_read_in_turn, strip_markers
+from backend.app.agent.document_sources import build_sources, chars_read_in_turn, cite_answer, strip_markers
 from backend.app.agent.document_tools import CHARS_READ_KEY
 from backend.app.agent.llm import LLMUsage
 from backend.app.agent.tool_registry import ToolRegistry
@@ -32,6 +32,8 @@ class TurnState:
     answer: str | None
     # 来源卡片（spec 3.4）；本轮完成后才有值。
     sources: list[dict] = field(default_factory=list)
+    # 带行内编号占位的回复，只供前端显示（见 document_sources.cite_answer）。
+    cited_answer: str | None = None
 
 
 REQUEST_ID_TAKEN = "请求 ID 已被使用，请为新消息生成新的请求 ID"
@@ -69,7 +71,8 @@ def acquire_turn(
                 raise HTTPException(409, "请求 ID 已用于不同的对话内容")
             if turn.status == "completed":
                 return TurnState(
-                    request_id, turn.conversation_id, None, list(turn.messages), turn.answer, list(turn.sources or [])
+                    request_id, turn.conversation_id, None, list(turn.messages), turn.answer, list(turn.sources or []),
+                    cite_answer(turn.messages) if turn.sources else None,
                 )
             if turn.lease_until is not None and turn.lease_until > now:
                 raise HTTPException(409, "这一轮对话正在处理，请稍后用同一请求 ID 重试")
@@ -219,8 +222,8 @@ def complete_turn(
     usage: LLMUsage | None = None,
     compacted: bool = False,
     degraded: bool = False,
-) -> list[dict]:
-    """结束本轮并返回来源卡片。
+) -> tuple[list[dict], str | None]:
+    """结束本轮，返回来源卡片和带行内编号占位的回复（没有来源时为 None）。
 
     chat_turns.messages 保留带来源标记的最终回复，卡片由它算出；
     写进会话历史的是去掉标记的 answer，下一轮模型看不到已失效的片段 ID。
@@ -247,7 +250,7 @@ def complete_turn(
         add_usage(turn, usage)
         turn.compacted = turn.compacted or compacted
         turn.compaction_degraded = turn.compaction_degraded or degraded
-        return sources
+        return sources, cite_answer(turn.messages) if sources else None
 
 
 def release_turn(request_id: str, owner_token: str, session_factory) -> None:

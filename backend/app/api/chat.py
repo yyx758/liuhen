@@ -34,7 +34,8 @@ async def send_message(data: ChatRequest, user_id: CurrentUserId) -> ChatRespons
     if turn.answer is None:
         await chat_service.run_turn(turn, data.user_text, user_id=user_id)
     return ChatResponse(
-        conversation_id=turn.conversation_id, answer=turn.answer, request_id=data.request_id, sources=turn.sources
+        conversation_id=turn.conversation_id, answer=turn.answer, request_id=data.request_id, sources=turn.sources,
+        cited_answer=turn.cited_answer,
     )
 
 
@@ -53,6 +54,7 @@ async def stream_message(data: ChatRequest, user_id: CurrentUserId) -> Streaming
             "answer": turn.answer,
             "request_id": str(data.request_id),
             "sources": turn.sources,
+            "cited_answer": turn.cited_answer,
         }
 
     if turn.answer is not None:

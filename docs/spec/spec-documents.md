@@ -804,6 +804,7 @@ MARKER = re.compile(r"[ \t]*[\[［【]{1,2}\s*来源\s*[:：]\s*(?:片段\s*)?(?
 def strip_markers(text: str) -> str: ...
 def chars_read_in_turn(messages: list[dict]) -> int: ...
 def build_sources(messages: list[dict]) -> list[DocumentSource]: ...
+def cite_answer(messages: list[dict]) -> str: ...
 ```
 
 **标记的宽松识别**（作者试用时发现）：提示词原先写的示例是 `[[来源:片段ID]]`，真实模型照字面写成 `［[来源:片段 16］］`（全角或混用方括号、带“片段”二字），标记漏进回答、卡片丢失。现在 `MARKER` 也接受全角或混用的 `［］【】`、可选的“片段”“ID”前缀和空格；必须以“来源”开头、以数字结尾，普通的 `[1]`、`【注意】` 不受影响。前端预览隐藏标记的正则与之一致。提示词同时改为给出具体例子 `[[来源:345]]` 并说明只写数字。部分 5 的测评要统计“格式不规范但被识别”的次数，看提示词修改是否生效。
@@ -824,6 +825,8 @@ def build_sources(messages: list[dict]) -> list[DocumentSource]: ...
 
 **最终回复为什么保留标记**：最终回复先原样（带标记）持久化到 `chat_turns.messages`，`complete_turn` 从中计算 `sources`；返回给用户的 `answer`、写进会话历史的内容都是 `strip_markers` 之后的文字。这样崩溃恢复时仍能从持久化的消息算出同样的卡片，而下一轮模型看到的历史里没有已经失效的片段 ID。
 
+**`cite_answer(messages)`：行内引用编号**（作者试用后改版，见 4.9）。把最终回复里的标记换成占位 `⟦N⟧`，`N` 是该片段对应的卡片序号（从 1 开始，与 `build_sources` 共用一套编号：两者都调用 `_collect_sources`，它同时返回卡片和 `chunk_id → 序号`）。同一小节的不同片段共用一个编号；未读片段、超出 `SOURCES_MAX` 的标记直接去掉；紧挨着的相同编号只留一个。去掉占位后与 `strip_markers` 的结果完全相同。它只供前端显示：`answer`、会话历史、测评看到的都仍是去掉标记的文字，所以不改变 Agent 的行为。占位选 `⟦⟧` 是因为回复正文里几乎不会出现，Markdown 渲染也不会处理它。
+
 **已知限制**：本轮生成了修改或删除提案时，最终回复会被提案汇总替换（现有的 `final_reply` 机制），模型写的来源标记随之丢失，这一轮不会有卡片。同时检索文档又生成提案的情况很少，本阶段接受，测评不覆盖。
 
 ### 3.5 回复链路的改动
@@ -834,10 +837,11 @@ def build_sources(messages: list[dict]) -> list[DocumentSource]: ...
   - **触顶时收尾而不报错**：模型返回的这批工具调用会让任一上限超出时（或已经是第 15 次模型调用），这批调用不执行、也不保存（恢复时不会再执行），再调用一次模型、不提供工具，附系统消息"本轮工具调用已达上限，不能再调用工具……没有完成的部分要明确说明"，其回复照常经 `final_reply`（保留提案汇总）后保存。最初的设计是触顶报错，测评试跑时 45 号场景在第 13 次调用时整轮失败、用户看不到回答，作者决定改为此方式。
   - `execute_one_tool` 增加 `chars_read` 参数，写入 `session.info["document_chars_read"]`。
 - `chat_turn_service`：
-  - `TurnState` 增加 `sources: list[dict]`（默认空列表）；`acquire_turn` 返回已完成的轮次时带上 `turn.sources or []`。
+  - `TurnState` 增加 `sources: list[dict]`（默认空列表）和 `cited_answer: str | None`；`acquire_turn` 返回已完成的轮次时带上 `turn.sources or []`，`cited_answer` 由 `cite_answer(turn.messages)` 现算（没有来源时为 `None`），不另存列。
   - `execute_tool`：执行前 `session.info["document_chars_read"] = chars_read_in_turn(turn.messages)`。
-  - `complete_turn`：校验改为 `strip_markers(turn.messages[-1]["content"]) == answer`；写入会话历史前把最后一条消息的 `content` 换成 `answer`（`turn.messages` 本身保留原文）；`turn.sources = [s.model_dump() for s in build_sources(turn.messages)]`；返回 `sources`。
-- `chat_service.run_turn`：`complete_turn` 之后把 `turn.answer`、`turn.sources` 写回传入的 `TurnState`，返回值仍是 `answer`（现有调用不变）。
+  - `complete_turn`：校验改为 `strip_markers(turn.messages[-1]["content"]) == answer`；写入会话历史前把最后一条消息的 `content` 换成 `answer`（`turn.messages` 本身保留原文）；`turn.sources = [s.model_dump() for s in build_sources(turn.messages)]`；返回 `(sources, cited_answer)`，没有来源时 `cited_answer` 为 `None`。
+- `chat_service.run_turn`：`complete_turn` 之后把 `turn.answer`、`turn.sources`、`turn.cited_answer` 写回传入的 `TurnState`，返回值仍是 `answer`（现有调用不变）。
+- `ChatResponse` 与流式 `done` 事件增加 `cited_answer`（可为 `null`）。
 - `api/chat.py`：
   - `POST /chat` 改为 `begin_turn` → 未完成时 `run_turn` → `ChatResponse(..., sources=turn.sources)`，与流式接口同样的结构；`chat_service.send_message` 保留给测评和测试使用。
   - `/chat/stream` 的 `done` 事件增加 `sources`；同一 `request_id` 回放时也带上。
@@ -1062,8 +1066,10 @@ export function rewriteRefs(content: string, urls: Map<ImageRef, string>): strin
 
 ### 4.9 对话页：来源卡片与进度
 
-- `ChatReply` 增加 `sources: DocumentSource[]`。`sendChat` 把它存进 `ChatMessage.sources`，随对话列表保存在 `localStorage`；旧消息没有这个字段，按空处理。
-- `SourceCards.vue` 放在回复气泡下方，`sources` 不为空时显示"来源"小标题和卡片列表。每张卡片包含书本图标、文档标题、小节路径（显示为 `a > b`，路径为空时不显示）和引文（加引号，单行截断），全部按纯文本渲染。点击后 `router.push('/library/<id>?h=…&q=…&from=chat')`。
+- `ChatReply` 增加 `sources: DocumentSource[]` 和 `cited_answer`。`sendChat` 把它们存进 `ChatMessage.sources`、`ChatMessage.cited`，随对话列表保存在 `localStorage`；旧消息没有这些字段，`sources` 按空处理、正文按 `text` 渲染。
+- **行内编号 + 折叠来源**（作者试用后改版：原来每处引用一张卡片，同一篇笔记引用 5 处就重复 5 次标题和根标题；改版前用 `frontend/reference/source-cards.html` 原型比较了三种方案，作者选了这一种）：
+  - `AssistantAnswer.vue` 渲染助手回复：有 `cited` 和来源时用 `renderCited`（`markdown.ts`）——先照常渲染并净化，再把 `⟦N⟧` 换成 `<span class="cite" role="button" tabindex="0" data-cite="N">`，只插入数字。用 `span` 而不是 `button`：`button` 总按行内块排版，后面的句号会被单独挤到下一行。悬停或聚焦编号显示浮层（标题、小节路径、引文）；点击或回车调用 `SourceCards` 的 `focus(N)`。
+  - `SourceCards.vue` 平时折叠成一行：每篇笔记一个"标题 · N 处"的胶囊，加"查看全部 / 收起"。展开后按 `document_id` 分组，每篇一张卡片：卡片副标题是所有引用共有的上级标题和"引用 N 处"，右侧"打开笔记"（不带定位参数）；每处引用一行，显示序号、剩余的上级路径（浅色）和末级小节（加粗），引文在悬停或高亮时显示。一篇超过 4 处时先显示 3 处，可"展开其余 N 处"。`focus(N)` 展开面板和所在笔记、高亮第 N 行并滚动到可见。点击一行仍是 `/library/<id>?h=…&q=…&from=chat`。全部按纯文本渲染。
 - 进度文案增加三项：`search_documents` 显示"正在搜索资料…"，`read_document` 显示"正在阅读资料…"，`list_documents` 显示"正在列出资料…"。
 - **预览时隐藏来源标记**：`delta` 拼出的预览在渲染前，先去掉完整的 `[[来源:数字]]`，再去掉末尾还没输完的部分（正则 `/\[\[?来?源?[:：]?\s*\d*\s*\]?$/`）。这只影响预览显示，最终回复以 `done` 事件为准，`state.chatPreview.text` 本身不改。
 

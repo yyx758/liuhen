@@ -26,6 +26,9 @@ class ChatResponse(BaseModel):
     answer: str
     request_id: UUID
     sources: list[DocumentSource] = []
+    cited_answer: str | None = Field(
+        default=None, description="answer 的显示版本：引用处带 ⟦N⟧ 占位，N 是 sources 的序号（从 1 开始）；没有来源时为空"
+    )
 
 
 class ConversationMessage(BaseModel):

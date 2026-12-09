@@ -99,6 +99,8 @@ class DocumentChatTests(ChatTestCase):
         body = response.json()
         self.assertEqual(body["answer"], "用互斥锁重建缓存，再加随机过期。")
         self.assertEqual(body["sources"], self.expected_sources())
+        # 显示版本：读过的片段换成编号占位，没读过的 999 直接去掉。
+        self.assertEqual(body["cited_answer"], "用互斥锁重建缓存⟦1⟧，再加随机过期。")
 
         with Session(self.engine) as session:
             turn = session.get(ChatTurnORM, request_id)
@@ -114,6 +116,7 @@ class DocumentChatTests(ChatTestCase):
         self.assertEqual(replay.json(), body)
         [(event, payload)] = parse_sse(stream_replay.text)
         self.assertEqual((event, payload["sources"]), ("done", self.expected_sources()))
+        self.assertEqual(payload["cited_answer"], body["cited_answer"])
 
     async def test_next_turn_history_has_no_markers(self) -> None:
         fake, _ = self.search_read_answer()
@@ -139,6 +142,7 @@ class DocumentChatTests(ChatTestCase):
         self.assertEqual(done[0], "done")
         self.assertEqual(done[1]["answer"], "用互斥锁重建缓存，再加随机过期。")
         self.assertEqual(done[1]["sources"], self.expected_sources())
+        self.assertEqual(done[1]["cited_answer"], "用互斥锁重建缓存⟦1⟧，再加随机过期。")
 
     async def test_recovery_after_final_reply_persisted_gives_same_sources(self) -> None:
         fake, seen = self.search_read_answer()

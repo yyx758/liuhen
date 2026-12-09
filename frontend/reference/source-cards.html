@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>来源卡片改版原型 · 留痕</title>
+<style>
+  :root{--bg:#eef1f6;--ink:#14213d;--sub:#65718a;--line:#ccd4e3;--line-soft:#dfe5ee;--blue:#2d4be0;--blue-soft:#e6ebff;--yellow:#ffe066;--surface:#f8faff;--white:#fff;--shadow:0 18px 50px rgba(20,33,61,.09)}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:Inter,"SF Pro Display","PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
+  button{font:inherit;cursor:pointer}
+  .wrap{max-width:1080px;margin:0 auto;padding:28px 32px 80px}
+  /* 原型控制台 */
+  .console{display:flex;flex-wrap:wrap;gap:18px 28px;align-items:flex-start;background:#fff;border:1px solid var(--line-soft);border-radius:12px;padding:16px 20px;margin-bottom:26px}
+  .console h1{font-size:18px;margin:0 0 4px;letter-spacing:-.3px}
+  .console p{margin:0;color:var(--sub);font-size:13px;line-height:1.6;max-width:430px}
+  .ctrl{display:flex;flex-direction:column;gap:7px}
+  .ctrl-label{font-size:11px;font-weight:700;color:#8995a9;letter-spacing:.06em}
+  .seg{display:inline-flex;background:#eef1f7;border-radius:8px;padding:3px;gap:2px}
+  .seg button{border:0;background:transparent;padding:6px 12px;border-radius:6px;font-size:13px;color:var(--sub)}
+  .seg button.on{background:#fff;color:var(--ink);font-weight:650;box-shadow:0 1px 3px rgba(20,33,61,.12)}
+  .variant-note{margin-top:6px;font-size:12.5px;color:var(--sub);line-height:1.6;max-width:520px}
+  /* 对话 */
+  .chat{background:#f7f9fc;border:1px solid var(--line-soft);border-radius:12px;padding:28px 34px}
+  .msg{display:flex;gap:12px;max-width:760px}
+  .avatar{width:30px;height:30px;border-radius:8px;background:var(--ink);color:#fff;display:grid;place-items:center;font-size:12px;font-weight:700;flex:none}
+  .body{flex:1;min-width:0}
+  .name{font-size:12px;font-weight:600;margin:1px 0 8px}
+  .user-q{margin:0 0 22px auto;max-width:520px;background:var(--blue);color:#fff;padding:12px 16px;border-radius:14px 4px 14px 14px;font-size:14px;line-height:1.7;box-shadow:0 6px 16px rgba(45,75,224,.12)}
+  .bubble{background:#fff;border:1px solid #e0e6ef;border-radius:4px 14px 14px 14px;box-shadow:0 4px 14px rgba(20,33,61,.035);padding:15px 18px;font-size:14px;line-height:1.8}
+  .bubble h4{margin:12px 0 4px;font-size:14.5px}.bubble h4:first-child{margin-top:0}
+  .bubble p{margin:6px 0}
+  /* 行内引用编号（方案 C） */
+  .cite{display:inline-grid;place-items:center;min-width:17px;height:17px;padding:0 4px;margin:0 2px;border-radius:5px;background:var(--blue-soft);color:var(--blue);font-size:10.5px;font-weight:700;vertical-align:2px;cursor:pointer;position:relative;border:0;line-height:1}
+  .cite:hover,.cite.on{background:var(--blue);color:#fff}
+  .pop{position:absolute;z-index:20;width:300px;background:#fff;border:1px solid #d6deeb;border-radius:10px;box-shadow:var(--shadow);padding:11px 13px;font-size:12.5px;line-height:1.6;color:var(--ink);text-align:left;font-weight:400}
+  .pop .pt{font-weight:700;font-size:13px;display:flex;gap:6px;align-items:center}
+  .pop .pp{color:#5f6b85;margin-top:2px}
+  .pop .pq{color:#52617b;margin-top:6px;padding-left:8px;border-left:2px solid var(--blue-soft)}
+  .pop .pa{margin-top:8px;color:var(--blue);font-weight:600}
+  /* 方案 A：现状 */
+  .a-cards{margin-top:10px;display:flex;flex-direction:column;gap:6px;max-width:520px}
+  .src-label{font-size:11px;font-weight:700;color:#8995a9;letter-spacing:.06em;margin-top:12px}
+  .a-card{display:flex;gap:9px;align-items:flex-start;padding:9px 12px;border:1px solid #dce3ee;border-radius:7px;background:#f9fbff;font-size:12px;line-height:1.55;cursor:pointer}
+  .a-card:hover{border-color:#bdc9e6;box-shadow:var(--shadow)}
+  .a-card b{font-size:13px;display:block}.a-path{color:#5f6b85;display:block}.a-quote{color:#52617b;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ico{color:var(--blue);flex:none;margin-top:2px}
+  /* 方案 B：按笔记分组 */
+  .b-wrap{margin-top:10px;max-width:560px;display:flex;flex-direction:column;gap:8px}
+  .b-head{display:flex;align-items:center;gap:8px;font-size:11px;font-weight:700;color:#8995a9;letter-spacing:.06em;margin-top:12px}
+  .b-head .count{font-weight:600;letter-spacing:0;color:#9aa5b8}
+  .doc{border:1px solid #dce3ee;border-radius:10px;background:#fff;overflow:hidden}
+  .doc-top{display:flex;align-items:center;gap:10px;padding:10px 12px 9px;background:#f9fbff;border-bottom:1px solid #e6ebf3}
+  .doc-icon{width:26px;height:26px;border-radius:7px;background:var(--blue-soft);color:var(--blue);display:grid;place-items:center;flex:none}
+  .doc-meta{min-width:0;flex:1}
+  .doc-title{font-size:13.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .doc-sub{font-size:11.5px;color:#7a869c;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .doc-open{border:0;background:transparent;color:var(--blue);font-size:12px;font-weight:600;padding:4px 6px;border-radius:6px;white-space:nowrap}
+  .doc-open:hover{background:var(--blue-soft)}
+  .rows{list-style:none;margin:0;padding:4px 0}
+  .row{display:flex;align-items:flex-start;gap:10px;padding:7px 12px;cursor:pointer;position:relative}
+  .row:hover,.row.hl{background:#f3f6fd}
+  .row.hl{box-shadow:inset 3px 0 0 var(--blue)}
+  .num{flex:none;width:18px;height:18px;border-radius:5px;background:#eef1f7;color:#5f6b85;font-size:10.5px;font-weight:700;display:grid;place-items:center;margin-top:1px}
+  .row:hover .num,.row.hl .num{background:var(--blue);color:#fff}
+  .row-main{min-width:0;flex:1;font-size:12.5px;line-height:1.55}
+  .row-path{color:#8592a8}.row-path .sep{margin:0 4px;color:#b3bccb}
+  .row-leaf{color:var(--ink);font-weight:600}
+  .row-quote{display:none;color:#52617b;margin-top:3px;font-size:12px;padding-left:8px;border-left:2px solid var(--blue-soft)}
+  .row:hover .row-quote,.row.hl .row-quote{display:block}
+  .row-go{flex:none;color:#b3bccb;margin-top:2px}.row:hover .row-go{color:var(--blue)}
+  .more{width:100%;border:0;border-top:1px dashed #e3e8f1;background:transparent;color:var(--sub);font-size:12px;padding:7px 12px;text-align:left}
+  .more:hover{color:var(--blue);background:#f9fbff}
+  /* 方案 C：折叠条 */
+  .c-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:12px}
+  .c-label{font-size:11px;font-weight:700;color:#8995a9;letter-spacing:.06em;margin-right:2px}
+  .chip{display:inline-flex;align-items:center;gap:6px;border:1px solid #dce3ee;background:#fff;border-radius:999px;padding:4px 10px 4px 7px;font-size:12px;color:var(--ink)}
+  .chip:hover,.chip.on{border-color:#b8c5e6;background:#f3f6fd}
+  .chip .n{color:#8592a8}
+  .chip.toggle{color:var(--sub);padding:4px 10px}
+  .c-panel{margin-top:8px;max-width:560px;display:flex;flex-direction:column;gap:8px}
+  /* toast */
+  .toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%) translateY(20px);opacity:0;background:var(--ink);color:#fff;font-size:13px;padding:10px 16px;border-radius:9px;transition:.25s;pointer-events:none;max-width:90vw}
+  .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+  .footnote{margin-top:22px;font-size:12.5px;color:var(--sub);line-height:1.7;max-width:760px}
+  .footnote b{color:var(--ink)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="console">
+    <div>
+      <h1>来源卡片改版原型</h1>
+      <p>同一篇笔记的多处引用合并成一张卡片，小节按列表展示，引文悬停才出现。可以切换方案和场景对比；点击任一来源会模拟跳转。</p>
+    </div>
+    <div class="ctrl">
+      <span class="ctrl-label">方案</span>
+      <div class="seg" id="variantSeg">
+        <button data-v="A">A 现状</button>
+        <button data-v="B" class="on">B 按笔记分组</button>
+        <button data-v="C">C 折叠 + 行内编号</button>
+      </div>
+      <div class="variant-note" id="variantNote"></div>
+    </div>
+    <div class="ctrl">
+      <span class="ctrl-label">场景</span>
+      <div class="seg" id="sceneSeg">
+        <button data-s="kafka" class="on">同一篇 · 5 处</button>
+        <button data-s="multi">两篇笔记</button>
+        <button data-s="single">只有 1 处</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="chat">
+    <div class="user-q" id="question"></div>
+    <div class="msg">
+      <div class="avatar">AI</div>
+      <div class="body">
+        <div class="name">留痕助手</div>
+        <div class="bubble" id="answer"></div>
+        <div id="sources"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="footnote" id="footnote"></div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const ICON_BOOK = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>';
+const ICON_GO = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg>';
+
+// 与后端 DocumentSource 相同的字段：document_id、title、heading_path、quote。{n} 是回复里第 n 个来源标记的位置。
+const SCENES = {
+  kafka: {
+    question: '我笔记里 Kafka 消息积压一般怎么处理？',
+    answer: `<h4>一、先判断积压原因</h4><p>先看是消费能力不足，还是生产端突增。笔记里的总体思路是从消费端、Broker 端、生产端三个方向入手{1}。</p>
+<h4>二、消费端提速</h4><p>同一个消费组的最大并行度受 Partition 数量限制，先确认消费者节点数是否已经用满{2}；再优化消费代码，例如把自动提交改为手动提交、批量消费与批量落库{3}。</p>
+<h4>三、Broker 端扩容</h4><p>Partition 数量小于 Consumer 数量时，多出来的消费者是空闲的，需要先增加 Partition{4}；服务端出现磁盘 IO、网络带宽等资源瓶颈时再增加 Broker{5}。</p>
+<p><b>一句话总结</b>：消费端提速、Broker 端扩容、生产端削峰、补偿机制防丢、幂等机制防重。</p>`,
+    sources: [
+      {document_id: 12, title: '12.10', heading_path: ['Kafka 消息积压解决方案'], quote: 'Kafka 消息积压可以从消费端、Broker 端、生产端三个方向处理'},
+      {document_id: 12, title: '12.10', heading_path: ['Kafka 消息积压解决方案', '1. 消费端', '1.1 增加消费者节点'], quote: '在同一个消费组中，最大消费并行度为 Partition 数量'},
+      {document_id: 12, title: '12.10', heading_path: ['Kafka 消息积压解决方案', '1. 消费端', '1.2 优化消费者代码'], quote: '自动提交改为手动提交，批量消费与批量落库'},
+      {document_id: 12, title: '12.10', heading_path: ['Kafka 消息积压解决方案', '2. Broker 端', '2.1 增加 Topic 的 Partition 数量'], quote: '如果 Partition 数量小于 Consumer 数量，多出来的消费者会空闲'},
+      {document_id: 12, title: '12.10', heading_path: ['Kafka 消息积压解决方案', '2. Broker 端', '2.2 增加 Broker 数量'], quote: '如果 Kafka 服务端出现资源瓶颈，例如磁盘 IO、网络带宽'},
+    ],
+  },
+  multi: {
+    question: '我复盘里记的那次接口超时，Redis 笔记里有没有对应的解决办法？',
+    answer: `<h4>复盘里记录的那次故障</h4><p>8 月 12 日晚高峰，商品详情接口大面积超时，持续约二十分钟{1}。原因是热点 key 过期，大量请求在同一时刻打到数据库，连接池被占满{2}。</p>
+<h4>Redis 笔记里对应的办法</h4><p>这正是"缓存击穿"：一是重建缓存时加互斥锁，只放一个线程查库；二是逻辑过期，先返回旧值再由后台线程异步重建{3}。相邻的雪崩{4}和穿透{5}也有记录，可作补充。</p>`,
+    sources: [
+      {document_id: 1, title: '项目复盘 0812', heading_path: ['现象'], quote: '8 月 12 日晚高峰，商品详情接口大面积超时'},
+      {document_id: 1, title: '项目复盘 0812', heading_path: ['原因'], quote: '原因是热点 key 过期，大量请求在同一时刻打到数据库'},
+      {document_id: 2, title: 'Redis 面试复习', heading_path: ['缓存问题', '缓存击穿'], quote: '热点数据在过期瞬间被大量并发访问，请求全部落到数据库'},
+      {document_id: 2, title: 'Redis 面试复习', heading_path: ['缓存问题', '缓存雪崩'], quote: '大量 key 同时过期。做法：过期时间加随机值'},
+      {document_id: 2, title: 'Redis 面试复习', heading_path: ['缓存问题', '缓存穿透'], quote: '查询不存在的数据，请求每次都落到数据库'},
+    ],
+  },
+  single: {
+    question: '不小心把密钥推到仓库里了，第一步该干什么？',
+    answer: `<p>你在笔记里记过处理顺序：先作废那个 key，再用 <code>git filter-repo</code> 把文件从历史里抹掉，最后强推并通知协作者重新 clone{1}。关键是先作废、再清理，顺序不能反。</p>`,
+    sources: [
+      {document_id: 11, title: 'Git 备忘', heading_path: ['误提交'], quote: '把密钥 commit 进去以后，先作废那个 key'},
+    ],
+  },
+};
+
+const NOTES = {
+  A: '现在线上的样式：每个片段一张卡片，标题和根标题重复 5 次，引文是截断的半句话。',
+  B: '推荐。同一篇笔记合并成一张卡片；所有小节共有的上级标题提到卡片副标题；超过 3 处时折叠；引文悬停时才显示。只改前端，后端数据不变。',
+  C: '更紧凑：来源默认收成一行芯片，点开才展开分组卡片；回复里出现可点击的编号，悬停看引文。行内编号需要后端保留标记位置（目前回复里的标记被整体删除）。',
+};
+
+let variant = 'B', scene = 'kafka', expanded = {}, panelOpen = false;
+
+function esc(s){return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+
+// 按文档分组，保持首次出现顺序；每条来源记住它在回复里的编号（从 1 开始）。
+function groups(sources){
+  const map = new Map();
+  sources.forEach((s, i) => {
+    if (!map.has(s.document_id)) map.set(s.document_id, {document_id: s.document_id, title: s.title, items: []});
+    map.get(s.document_id).items.push({...s, n: i + 1});
+  });
+  return [...map.values()].map(g => {
+    // 所有小节共有的上级标题（至少两处引用、且都不止这一级时）提到副标题，行内只显示剩余部分。
+    let common = [];
+    if (g.items.length > 1) {
+      const paths = g.items.map(it => it.heading_path);
+      for (let d = 0; ; d++) {
+        const head = paths[0][d];
+        if (head === undefined || !paths.every(p => p[d] === head)) break;
+        common.push(head);
+      }
+    }
+    return {...g, common};
+  });
+}
+
+function rowHtml(it, common){
+  const rest = it.heading_path.slice(common.length);
+  const leaf = rest.length ? rest[rest.length - 1] : (common.length ? '开头概述' : '开头');
+  const parents = rest.slice(0, -1);
+  const path = parents.map(p => `<span>${esc(p)}</span><span class="sep">›</span>`).join('');
+  return `<li class="row" data-n="${it.n}" data-doc="${it.document_id}" title="点击打开笔记并定位到这一处">
+    <span class="num">${it.n}</span>
+    <span class="row-main"><span class="row-path">${path}</span><span class="row-leaf">${esc(leaf)}</span>
+      <span class="row-quote">“${esc(it.quote)}”</span></span>
+    <span class="row-go">${ICON_GO}</span></li>`;
+}
+
+function docCard(g){
+  const LIMIT = 3;
+  const open = expanded[g.document_id] || g.items.length <= LIMIT + 1;
+  const shown = open ? g.items : g.items.slice(0, LIMIT);
+  const hidden = g.items.length - shown.length;
+  const sub = g.common.length ? esc(g.common.join(' › ')) + ' · ' : '';
+  return `<div class="doc">
+    <div class="doc-top">
+      <span class="doc-icon">${ICON_BOOK}</span>
+      <span class="doc-meta"><div class="doc-title">${esc(g.title)}</div><div class="doc-sub">${sub}引用 ${g.items.length} 处</div></span>
+      <button class="doc-open" data-open="${g.document_id}">打开笔记</button>
+    </div>
+    <ul class="rows">${shown.map(it => rowHtml(it, g.common)).join('')}</ul>
+    ${hidden ? `<button class="more" data-expand="${g.document_id}">展开其余 ${hidden} 处</button>` :
+      (g.items.length > LIMIT + 1 ? `<button class="more" data-collapse="${g.document_id}">收起</button>` : '')}
+  </div>`;
+}
+
+function renderAnswer(data){
+  let html = data.answer;
+  if (variant === 'C') {
+    html = html.replace(/\{(\d+)\}/g, (_, n) => `<button class="cite" data-cite="${n}">${n}</button>`);
+  } else {
+    html = html.replace(/\{\d+\}/g, '');
+  }
+  document.getElementById('answer').innerHTML = html;
+}
+
+function renderSources(data){
+  const el = document.getElementById('sources');
+  const gs = groups(data.sources);
+  if (variant === 'A') {
+    el.innerHTML = `<div class="src-label">来源</div><div class="a-cards">` + data.sources.map((s, i) => `
+      <div class="a-card" data-n="${i + 1}"><span class="ico">${ICON_BOOK}</span><span>
+        <b>${esc(s.title)}</b><span class="a-path">${esc(s.heading_path.join(' > '))}</span>
+        <span class="a-quote">“${esc(s.quote)}”</span></span></div>`).join('') + `</div>`;
+    return;
+  }
+  const count = `${gs.length} 篇笔记 · ${data.sources.length} 处`;
+  if (variant === 'B') {
+    el.innerHTML = `<div class="b-head">来源 <span class="count">${count}</span></div><div class="b-wrap">${gs.map(docCard).join('')}</div>`;
+    return;
+  }
+  el.innerHTML = `<div class="c-bar"><span class="c-label">来源</span>${gs.map(g =>
+      `<button class="chip ${panelOpen ? 'on' : ''}" data-toggle="1"><span class="ico" style="margin:0">${ICON_BOOK}</span>${esc(g.title)}<span class="n">· ${g.items.length} 处</span></button>`).join('')}
+      <button class="chip toggle" data-toggle="1">${panelOpen ? '收起' : '查看全部'}</button></div>
+    ${panelOpen ? `<div class="c-panel">${gs.map(docCard).join('')}</div>` : ''}`;
+}
+
+function render(){
+  const data = SCENES[scene];
+  document.getElementById('question').textContent = data.question;
+  document.getElementById('variantNote').textContent = NOTES[variant];
+  renderAnswer(data);
+  renderSources(data);
+  document.getElementById('footnote').innerHTML = variant === 'C'
+    ? '<b>方案 C 的代价：</b>后端 <code>strip_markers</code> 现在会把 <code>[[来源:N]]</code> 整体删掉。要显示行内编号，需要改成按来源卡片顺序替换为编号占位（例如 <code>[^1]</code>），前端再渲染成按钮；同一片段被引用多次时共用同一个编号。'
+    : variant === 'B'
+    ? '<b>方案 B 的实现范围：</b>只改 <code>SourceCards.vue</code> 与样式：按 <code>document_id</code> 分组、提取共同的上级标题、超过 4 处时折叠到 3 处。点击小节行的跳转参数与现在相同（<code>/library/:id?h=&amp;q=&amp;from=chat</code>），"打开笔记"不带定位参数。'
+    : '<b>现状的问题：</b>同一篇笔记的 5 处引用重复显示 5 次标题和根标题；引文是用于定位的半句话，直接展示读起来不完整。';
+}
+
+function toast(msg){
+  const t = document.getElementById('toast');
+  t.textContent = msg; t.classList.add('show');
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => t.classList.remove('show'), 2200);
+}
+
+function sourceByN(n){ return SCENES[scene].sources[n - 1]; }
+
+function highlight(n){
+  document.querySelectorAll('.row.hl').forEach(r => r.classList.remove('hl'));
+  const row = document.querySelector(`.row[data-n="${n}"]`);
+  if (row) { row.classList.add('hl'); row.scrollIntoView({block: 'nearest', behavior: 'smooth'}); }
+}
+
+let pop = null;
+function showPop(btn){
+  hidePop();
+  const s = sourceByN(Number(btn.dataset.cite));
+  pop = document.createElement('div');
+  pop.className = 'pop';
+  pop.innerHTML = `<div class="pt"><span class="ico" style="margin:0">${ICON_BOOK}</span>${esc(s.title)}</div>
+    <div class="pp">${esc(s.heading_path.join(' › '))}</div><div class="pq">“${esc(s.quote)}”</div><div class="pa">点击编号定位到来源</div>`;
+  document.body.appendChild(pop);
+  const r = btn.getBoundingClientRect();
+  pop.style.left = Math.min(window.scrollX + r.left - 10, window.scrollX + window.innerWidth - 320) + 'px';
+  pop.style.top = (window.scrollY + r.bottom + 8) + 'px';
+}
+function hidePop(){ if (pop) { pop.remove(); pop = null; } }
+
+document.addEventListener('click', e => {
+  const v = e.target.closest('[data-v]'); if (v) { variant = v.dataset.v; panelOpen = false; expanded = {}; setOn('#variantSeg', v); render(); return; }
+  const s = e.target.closest('[data-s]'); if (s) { scene = s.dataset.s; panelOpen = false; expanded = {}; setOn('#sceneSeg', s); render(); return; }
+  const ex = e.target.closest('[data-expand]'); if (ex) { expanded[ex.dataset.expand] = true; render(); return; }
+  const co = e.target.closest('[data-collapse]'); if (co) { expanded[co.dataset.collapse] = false; render(); return; }
+  const tg = e.target.closest('[data-toggle]'); if (tg) { panelOpen = !panelOpen; render(); return; }
+  const op = e.target.closest('[data-open]'); if (op) { toast(`打开笔记 /library/${op.dataset.open}（不定位）`); return; }
+  const cite = e.target.closest('[data-cite]');
+  if (cite) {
+    const n = Number(cite.dataset.cite);
+    if (!panelOpen) { panelOpen = true; render(); }
+    const s = sourceByN(n);
+    expanded[s.document_id] = true; render();
+    highlight(n); return;
+  }
+  const row = e.target.closest('.row, .a-card');
+  if (row) {
+    const src = sourceByN(Number(row.dataset.n));
+    toast(`跳转 /library/${src.document_id} · 定位到「${src.heading_path[src.heading_path.length - 1]}」`);
+  }
+});
+document.addEventListener('mouseover', e => { const c = e.target.closest('[data-cite]'); if (c) showPop(c); });
+document.addEventListener('mouseout', e => { if (e.target.closest('[data-cite]')) hidePop(); });
+function setOn(sel, btn){ document.querySelectorAll(sel + ' button').forEach(b => b.classList.toggle('on', b === btn)); }
+
+render();
+</script>
+</body>
+</html>

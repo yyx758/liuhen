@@ -252,11 +252,39 @@ a.note-card{text-decoration:none}
 .document-body .doc-link.unresolved{text-decoration:underline dashed #9aa6c4;text-underline-offset:3px;cursor:help;color:inherit}
 mark.doc-hit{background:#ffe066;color:inherit;border-radius:2px;animation:doc-hit-fade 3s ease-out 1.2s forwards}
 @keyframes doc-hit-fade{to{background:#fff6d6}}
-/* 来源卡片 */
-.source-cards{margin-top:10px;display:flex;flex-direction:column;gap:6px;max-width:520px}
-.source-label{font-size:11px;font-weight:700;color:#8995a9;letter-spacing:.06em}
-.source-card{display:flex;gap:9px;align-items:flex-start;padding:9px 12px;border:1px solid #dce3ee;border-radius:7px;background:#f9fbff;color:var(--ink);text-decoration:none;font-size:12px;line-height:1.55}.source-card:hover{border-color:#bdc9e6;box-shadow:var(--shadow)}.source-card .icon{flex:none;margin-top:2px;color:var(--blue)}
-.source-text{display:flex;flex-direction:column;min-width:0}.source-text b{font-size:13px}.source-path{color:#5f6b85}.source-quote{color:#52617b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 来源：折叠条 + 按笔记分组的面板 + 行内引用编号 */
+.source-cards{margin-top:12px;max-width:560px}
+.source-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.source-label{font-size:11px;font-weight:700;color:#8995a9;letter-spacing:.06em;margin-right:2px}
+.source-chip{display:inline-flex;align-items:center;gap:6px;max-width:100%;border:1px solid #dce3ee;background:#fff;border-radius:999px;padding:4px 10px 4px 7px;font-size:12px;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.source-chip:hover,.source-chip.on{border-color:#b8c5e6;background:#f3f6fd}.source-chip .icon{flex:none;color:var(--blue)}.source-chip-count{color:#8592a8}.source-chip.toggle{color:var(--sub);padding:4px 10px}
+.source-panel{margin-top:8px;display:flex;flex-direction:column;gap:8px}
+.source-doc{border:1px solid #dce3ee;border-radius:10px;background:#fff;overflow:hidden}
+.source-doc-top{display:flex;align-items:center;gap:10px;padding:10px 12px 9px;background:#f9fbff;border-bottom:1px solid #e6ebf3}
+.source-doc-icon{width:26px;height:26px;border-radius:7px;background:var(--blue-soft);color:var(--blue);display:grid;place-items:center;flex:none}
+.source-doc-meta{min-width:0;flex:1;display:flex;flex-direction:column}
+.source-doc-title{font-size:13.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.source-doc-sub{font-size:11.5px;color:#7a869c;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.source-doc-open{color:var(--blue);font-size:12px;font-weight:600;padding:4px 6px;border-radius:6px;white-space:nowrap;text-decoration:none}.source-doc-open:hover{background:var(--blue-soft)}
+.source-rows{list-style:none;margin:0;padding:4px 0}
+.source-row{display:flex;align-items:flex-start;gap:10px;padding:7px 12px;color:var(--ink);text-decoration:none;font-size:12.5px;line-height:1.55}
+.source-row:hover,.source-row.hl{background:#f3f6fd}.source-row.hl{box-shadow:inset 3px 0 0 var(--blue)}
+.source-num{flex:none;width:18px;height:18px;border-radius:5px;background:#eef1f7;color:#5f6b85;font-size:10.5px;font-weight:700;display:grid;place-items:center;margin-top:1px}
+.source-row:hover .source-num,.source-row.hl .source-num{background:var(--blue);color:#fff}
+.source-row-main{min-width:0;flex:1}
+.source-row-path{color:#8592a8}.source-row-path .sep{margin:0 4px;color:#b3bccb}
+.source-row-leaf{font-weight:600}
+.source-row-quote{display:none;color:#52617b;margin-top:3px;font-size:12px;padding-left:8px;border-left:2px solid var(--blue-soft)}
+.source-row:hover .source-row-quote,.source-row.hl .source-row-quote{display:block}
+.source-row .icon{flex:none;color:#b3bccb;margin-top:2px}.source-row:hover .icon{color:var(--blue)}
+.source-more{width:100%;border:0;border-top:1px dashed #e3e8f1;background:transparent;color:var(--sub);font-size:12px;padding:7px 12px;text-align:left}.source-more:hover{color:var(--blue);background:#f9fbff}
+.assistant-answer{position:relative}
+.markdown-content .cite{display:inline;padding:1px 5px;margin:0 2px;border:0;border-radius:5px;background:var(--blue-soft);color:var(--blue);font-size:10.5px;font-weight:700;line-height:1;font-family:inherit;vertical-align:2px;cursor:pointer}
+.markdown-content .cite:hover,.markdown-content .cite:focus-visible{outline:0;background:var(--blue);color:#fff}
+.cite-pop{position:absolute;z-index:20;max-width:100%;background:#fff;border:1px solid #d6deeb;border-radius:10px;box-shadow:var(--shadow);padding:11px 13px;font-size:12.5px;line-height:1.6;color:var(--ink);pointer-events:none}
+.cite-pop-title{font-weight:700;font-size:13px;display:flex;gap:6px;align-items:center}.cite-pop-title .icon{flex:none;color:var(--blue)}
+.cite-pop-path{color:#5f6b85;margin-top:2px}
+.cite-pop-quote{color:#52617b;margin-top:6px;padding-left:8px;border-left:2px solid var(--blue-soft)}
+.cite-pop-hint{margin-top:8px;color:var(--blue);font-weight:600;font-size:12px}
 @media(max-width:860px){.document-layout{grid-template-columns:minmax(0,1fr)}.document-toc{position:static;max-height:none;border-left:0;border-bottom:1px solid #dce3ee;padding-bottom:10px}}
 
 /* ---------- 资料库工作区（spec-library-editor 第 2 部分；视觉见 frontend/reference/library-editor.html，类名统一加 lib- 前缀） ---------- */

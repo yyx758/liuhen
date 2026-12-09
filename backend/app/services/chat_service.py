@@ -180,12 +180,12 @@ async def run_turn(
             usage=usage,
             user_id=user_id,
         )
-        sources = await asyncio.to_thread(
+        sources, cited_answer = await asyncio.to_thread(
             chat_turn_service.complete_turn,
             request_id, turn.owner_token, answer, factory,
             usage=usage, compacted=view.compacted, degraded=view.degraded,
         )
-        turn.answer, turn.sources = answer, sources
+        turn.answer, turn.sources, turn.cited_answer = answer, sources, cited_answer
         return answer
     except Exception:
         await asyncio.to_thread(

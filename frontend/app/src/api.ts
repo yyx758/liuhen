@@ -235,7 +235,14 @@ async function request<T>(path: string, { handleAuthError = true, ...init }: Req
 /** 服务端根据本轮实际读过的片段生成的来源卡片（不是模型写的链接）。 */
 export type DocumentSource = { document_id: number; title: string; heading_path: string[]; quote: string }
 
-export type ChatReply = { answer: string; conversation_id: string; request_id: string; sources: DocumentSource[] }
+export type ChatReply = {
+  answer: string
+  conversation_id: string
+  request_id: string
+  sources: DocumentSource[]
+  /** answer 的显示版本，引用处带 ⟦N⟧ 占位；没有来源时为 null。 */
+  cited_answer?: string | null
+}
 
 export type DocumentSummary = {
   id: number

@@ -8,6 +8,8 @@ export type ChatMessage = {
   failed?: boolean
   /** 资料库来源卡片；旧消息没有这个字段。 */
   sources?: DocumentSource[]
+  /** 带行内引用占位的显示版本；旧消息和没有来源的回复没有这个字段。 */
+  cited?: string
 }
 export type LocalChat = { id: string; conversationId: string | null; title: string; messages: ChatMessage[] }
 
@@ -129,7 +131,10 @@ export async function sendChat(text: string, retry?: ChatMessage) {
       }
     })
     chat.conversationId = response.conversation_id
-    chat.messages.push({ role: 'assistant', text: response.answer, requestId, sources: response.sources ?? [] })
+    chat.messages.push({
+      role: 'assistant', text: response.answer, requestId, sources: response.sources ?? [],
+      ...(response.cited_answer ? { cited: response.cited_answer } : {}),
+    })
     // 已保存的回复取代预览，避免刷新任务列表期间同一段文字显示两遍。
     state.chatPreview = { text: '', tool: null }
     saveChats()

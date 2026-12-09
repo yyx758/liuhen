@@ -160,6 +160,7 @@ class ChatApiTests(unittest.IsolatedAsyncioTestCase):
                     "answer": replies[1],
                     "request_id": second_request_id,
                     "sources": [],
+                    "cited_answer": None,
                 })
 
                 empty = await client.post("/chat", json={

@@ -3,7 +3,9 @@
 import json
 import unittest
 
-from backend.app.agent.document_sources import MARKER, build_sources, chars_read_in_turn, strip_markers
+from backend.app.agent.document_sources import (
+    MARKER, build_sources, chars_read_in_turn, cite_answer, strip_markers,
+)
 
 
 def call(call_id, name, **arguments):
@@ -161,6 +163,37 @@ class BuildSourcesTests(unittest.TestCase):
     def test_no_final_reply_gives_no_sources(self) -> None:
         self.assertEqual(build_sources([USER, calls(call("r1", "read_document", document_id=1))]), [])
         self.assertEqual(build_sources([]), [])
+
+
+class CiteAnswerTests(unittest.TestCase):
+    def cite(self, chunks, answer):
+        return cite_answer([USER, calls(call("r1", "read_document", document_id=1)),
+                            read_result("r1", chunks), final(answer)])
+
+    def test_numbers_follow_card_order_and_merged_sections_share_one(self) -> None:
+        chunks = [chunk(1, "第一节第一段", ("一",)), chunk(2, "第一节第二段", ("一",)), chunk(3, "第二节", ("二",))]
+        self.assertEqual(
+            self.cite(chunks, "甲 [[来源:3]]，乙［[来源:片段 1］］，丙[[来源:2]]。"),
+            "甲⟦1⟧，乙⟦2⟧，丙⟦2⟧。",
+        )
+
+    def test_adjacent_repeats_collapse_and_unread_markers_are_dropped(self) -> None:
+        chunks = [chunk(1, "第一节第一段", ("一",)), chunk(2, "第一节第二段", ("一",))]
+        self.assertEqual(self.cite(chunks, "甲 [[来源:1]] [[来源:2]][[来源:404]]。"), "甲⟦1⟧。")
+
+    def test_markers_beyond_card_cap_are_dropped(self) -> None:
+        chunks = [chunk(10 + i, f"第{i}节正文", (f"节{i}",)) for i in range(6)]
+        answer = "".join(f"{i}[[来源:{10 + i}]]" for i in range(6))
+        self.assertEqual(self.cite(chunks, answer), "0⟦1⟧1⟦2⟧2⟦3⟧3⟦4⟧4⟦5⟧5")
+
+    def test_text_matches_stripped_answer_without_tokens(self) -> None:
+        answer = "用互斥锁 [[来源:7]]，**逻辑过期**[[来源:9]]。"
+        cited = self.cite([chunk(7, "互斥锁重建")], answer)
+        self.assertEqual(cited, "用互斥锁⟦1⟧，**逻辑过期**。")
+        self.assertEqual(cited.replace("⟦1⟧", ""), strip_markers(answer))
+
+    def test_no_final_reply_gives_empty_text(self) -> None:
+        self.assertEqual(cite_answer([USER, calls(call("r1", "read_document", document_id=1))]), "")
 
 
 class QuoteTests(unittest.TestCase):

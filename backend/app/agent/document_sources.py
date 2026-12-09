@@ -66,10 +66,41 @@ def chars_read_in_turn(messages: list[dict[str, Any]]) -> int:
     return sum(int(r.get("chars_returned") or 0) for r in _tool_results(_current_turn(messages), "read_document"))
 
 
+# 行内引用编号的占位：cite_answer 把来源标记换成 ⟦N⟧（N 是来源卡片的序号，从 1 开始），
+# 前端渲染 Markdown 后再换成编号按钮。选这对括号是因为回复正文里几乎不会出现。
+CITE_TOKEN = "⟦{}⟧"
+_REPEATED_CITE = re.compile(r"(⟦\d+⟧)(?:[ \t]*\1)+")
+
+
 def build_sources(messages: list[dict[str, Any]], *, request_id: str | None = None) -> list[DocumentSource]:
+    return _collect_sources(messages, request_id=request_id)[0]
+
+
+def cite_answer(messages: list[dict[str, Any]]) -> str:
+    """最终回复里的来源标记换成编号占位，编号与 build_sources 的卡片顺序一致。
+
+    只供前端显示：会话历史、chat_turns.answer 仍是去掉标记的文字，模型看不到这些编号。
+    本轮没读过的片段、超出卡片上限的标记直接去掉；同一小节被连续引用时只留一个编号。
+    """
     turn = _current_turn(messages)
     if not turn or turn[-1].get("role") != "assistant" or turn[-1].get("tool_calls"):
-        return []
+        return ""
+    _, numbers = _collect_sources(messages, warn=False)
+
+    def replace(match: re.Match[str]) -> str:
+        number = numbers.get(int(match.group(1)))
+        return CITE_TOKEN.format(number) if number is not None else ""
+
+    return _REPEATED_CITE.sub(r"\1", MARKER.sub(replace, turn[-1].get("content") or ""))
+
+
+def _collect_sources(
+    messages: list[dict[str, Any]], *, request_id: str | None = None, warn: bool = True,
+) -> tuple[list[DocumentSource], dict[int, int]]:
+    """来源卡片，以及每个被引用的 chunk_id 对应的卡片序号（从 1 开始）。"""
+    turn = _current_turn(messages)
+    if not turn or turn[-1].get("role") != "assistant" or turn[-1].get("tool_calls"):
+        return [], {}
 
     read_chunks: dict[int, tuple[int, str, list[str], str, int | None]] = {}
     for result in _tool_results(turn, "read_document"):
@@ -85,26 +116,31 @@ def build_sources(messages: list[dict[str, Any]], *, request_id: str | None = No
             matched.setdefault(hit["chunk_id"], []).extend(hit.get("matched_queries") or [])
 
     sources: list[DocumentSource] = []
-    seen: set[tuple[int, int | tuple[str, ...]]] = set()
+    numbers: dict[int, int] = {}
+    seen: dict[tuple[int, int | tuple[str, ...]], int] = {}
     for raw_id in MARKER.findall(turn[-1].get("content") or ""):
         chunk_id = int(raw_id)
+        if chunk_id in numbers:
+            continue
         if chunk_id not in read_chunks:
-            logger.warning("来源标记引用了本轮未读过的片段 chunk_id=%s request_id=%s", chunk_id, request_id)
+            if warn:
+                logger.warning("来源标记引用了本轮未读过的片段 chunk_id=%s request_id=%s", chunk_id, request_id)
             continue
         document_id, title, heading_path, content, section_seq = read_chunks[chunk_id]
         # 按小节合并：同名兄弟小节路径相同，要靠 section_seq 区分；
         # 加这个字段之前保存的工具结果没有它，退回按路径合并。
         key = (document_id, section_seq if section_seq is not None else tuple(heading_path))
         if key in seen:
+            numbers[chunk_id] = seen[key]
             continue
-        seen.add(key)
+        if len(sources) == SOURCES_MAX:
+            continue
         sources.append(DocumentSource(
             document_id=document_id, title=title, heading_path=heading_path,
             quote=quote(content, matched.get(chunk_id, [])),
         ))
-        if len(sources) == SOURCES_MAX:
-            break
-    return sources
+        seen[key] = numbers[chunk_id] = len(sources)
+    return sources, numbers
 
 
 def plain_segments(content: str) -> list[str]:
