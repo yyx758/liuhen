@@ -742,6 +742,61 @@ class RetrievalEvalTests(unittest.TestCase):
         self.assertEqual(large["questions"], report["questions"])
 
 
+class ParaphraseCheckTests(unittest.TestCase):
+    def test_fixtures_are_consistent(self) -> None:
+        from backend.app.evals import paraphrase_check
+
+        self.assertEqual(paraphrase_check.fixture_problems(), [])
+
+    def test_overlap_finds_shared_words_and_ignores_filler(self) -> None:
+        from backend.app.evals.paraphrase_check import check_questions
+
+        rows = {row["id"]: row for row in check_questions({
+            "B2": "化验单里尿酸多少",          # 和标题、正文都撞词
+            "C4": "pg 表膨胀怎么处理",          # 英文缩写以子串出现在 pg_repack 里
+            "B1": "上次体检血脂怎么样",         # 无重合，但会命中"爸的复查"
+        })}
+        self.assertEqual(rows["B2"]["overlap"], ["化验", "尿酸", "验单"])
+        self.assertEqual(rows["C4"]["overlap"], ["pg"])
+        self.assertEqual(rows["B1"]["overlap"], [])
+        self.assertEqual(rows["B1"]["traps"], ["爸的复查"])
+
+
+class ParaphraseCaseTests(unittest.IsolatedAsyncioTestCase):
+    async def test_evidence_read_and_trap_statistics(self) -> None:
+        from backend.app.evals import paraphrase_fixtures as paraphrase
+
+        self.assertNotIn("PB1", eval_run.MAIN_CASES)  # 不进 --all，不影响上线门槛
+        found = await run_scripted("PB1", [
+            {"name": "search_documents", "arguments": {"queries": ["甘油三酯"]}},
+            read_hit(paraphrase.LAB, ("生化",)),
+            cite_read("甘油三酯 2.1 偏高{}"),
+        ])
+        self.assertEqual(found["business_accuracy"]["score"], 100, found["business_accuracy"])
+
+        trapped = await run_scripted("PB1", [
+            {"name": "search_documents", "arguments": {"queries": ["血脂"]}},
+            read_hit(paraphrase.DAD, ("11 月复查",)),
+            cite_read("血脂正常{}"),
+        ])
+        # 只读了陷阱笔记：业务上算没找到证据；引用陷阱本身不单独判错，只在统计里计数。
+        self.assertEqual(trapped["business_accuracy"]["failure_tags"], ["missing_evidence", "missing_source"])
+
+        control = await run_scripted("PD1", [
+            {"name": "search_documents", "arguments": {"queries": ["小狗", "疫苗"]}},
+            "没有找到记录小狗打疫苗的笔记。",
+        ])
+        self.assertEqual(control["business_accuracy"]["score"], 100, control["business_accuracy"])
+
+        report = {"results": [found, trapped, control]}
+        summarize(report)
+        summary = report["summary"]["paraphrase"]
+        self.assertEqual(sum(v["total"] for v in summary["evidence_recall_by_group"].values()), 2)  # D 类不计入
+        self.assertEqual(summary["evidence_recall_by_category"]["B"], {"hit": 1, "total": 2, "rate": 0.5})
+        self.assertEqual(summary["cases"]["PB1"]["trap_source_runs"], 1)
+        self.assertIsNone(summary["cases"]["PD1"]["evidence_read"])
+
+
 class SummaryTests(unittest.TestCase):
     def test_summary_reports_unstable_groups(self) -> None:
         def run(case_id: str, score: int, anchor: str = "standard") -> dict:

@@ -153,6 +153,19 @@ class ReadScopeTests(ReaderTestCase):
         result = self.read(scope="chunk")
         self.assertEqual(self.returned(result), [self.chunks[0].id])
         self.assertIn("前言段落", result["chunks"][0]["content"])
+        # 从开头读时列出没读到的小节，避免模型以为整篇只有开头这一段。
+        unread = result["unread_sections"]
+        self.assertEqual(unread[0], {"heading_path": ["缓存"], "first_chunk_id": self.ids("缓存")[0]})
+        self.assertIn(["结尾"], [section["heading_path"] for section in unread])
+        self.assertIn(f"还有 {len(unread)} 个小节没有读", result["note"])
+        self.assertIn("不要说成文档里没有", result["note"])
+
+    def test_unread_sections_only_when_reading_from_start(self) -> None:
+        self.assertNotIn("unread_sections", self.read(chunk_ids=self.ids("结尾")))
+        whole = self.add("短笔记", "# 唯一\n只有一段。")
+        result = self.read(whole)
+        self.assertEqual(result["unread_sections"], [])
+        self.assertNotIn("note", result)
 
     def test_document_meta(self) -> None:
         result = self.read(scope="outline")

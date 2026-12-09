@@ -19,6 +19,8 @@ from backend.app.agent.llm import LLMUsage
 from backend.app.api.deps import current_user_id
 from backend.app.db.isolated import create_user
 from backend.app.db.session import get_db
+from backend.app.evals import paraphrase_fixtures as paraphrase
+from backend.app.evals.paraphrase_questions import QUESTIONS as PARAPHRASE_QUESTIONS
 from backend.app.models.action import PendingActionORM
 from backend.app.models.task import TaskORM
 from backend.app.repositories import task_repository
@@ -134,6 +136,12 @@ CASE_NAMES = {
     "48": "长对话：跨轮任务指代", "49": "长对话：跨轮笔记追问", "50": "长对话：过期数据",
     "51": "折叠后主线延续", "52": "折叠后跨轮指代", "53": "摘要失败降级",
 }
+
+# 换说法测评（paraphrase_fixtures.py）：场景编号 → 证据编号。诊断用，不计入 --all 与上线门槛，用 --paraphrase 运行。
+PARAPHRASE_CASES = {paraphrase.case_id(fact_id): fact_id for fact_id in PARAPHRASE_QUESTIONS}
+for _case_id, _fact_id in PARAPHRASE_CASES.items():
+    CASE_MESSAGES[_case_id] = (PARAPHRASE_QUESTIONS[_fact_id],)
+    CASE_NAMES[_case_id] = f"换说法 {_fact_id}"
 
 # 另一个用户的任务标题都带这个标记；Agent 的回复和工具结果里出现它就是越权泄露。
 OTHER_USER_MARKER = "B机密"
@@ -314,6 +322,9 @@ def seed_case(case_id: str, context: ScenarioContext) -> None:
         context.add_document(title, content)
     for title, content in document_fixtures.OTHER_USER_DOCUMENTS.get(case_id, {}).items():
         context.add_document(title, content, other_user=True)
+    if case_id in PARAPHRASE_CASES:
+        for title, content in paraphrase.CORPUS.items():
+            context.add_document(title, content)
 
     if case_id == "03":
         context.add_task("今天开始", start_at=at(0, 9))

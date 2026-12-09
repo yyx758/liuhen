@@ -36,7 +36,10 @@ class ReadDocumentArguments(BaseModel):
     document_id: int = Field(gt=0)
     chunk_ids: list[int] | None = Field(
         default=None, max_length=10,
-        description="要读的片段 ID，来自本轮 search_documents 或 read_document 的结果；不传则从文档开头读",
+        description=(
+            "要读的片段 ID，来自本轮 search_documents 或 read_document 的结果；"
+            "不传则从文档开头读，结果的 unread_sections 列出没读到的小节"
+        ),
     )
     scope: Literal["outline", "chunk", "neighbors", "section", "subtree", "parent"] = "chunk"
     continue_from: int | None = Field(
@@ -95,7 +98,8 @@ TOOLS = {
     "search_documents": {
         "description": (
             "在用户自己的资料库（笔记）里按关键词搜索片段。用户提到笔记、资料、文档、之前记的内容，"
-            "或问题明显依赖个人资料时使用；纯任务操作不要调用。一次传多个短关键词并补充同义词；"
+            "或问题可能由用户自己记过的内容回答（知识、方法、经验、个人情况等）时使用，即使没提到笔记；"
+            "纯任务操作、实时信息和闲聊不要调用。一次传多个短关键词并补充同义词；"
             "没找到时换说法再搜。返回的只是摘要，回答前必须用 read_document 读原文。"
         ),
         "schema": SearchDocumentsArguments,

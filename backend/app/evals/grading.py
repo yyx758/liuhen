@@ -7,10 +7,12 @@ from datetime import datetime, time, timedelta
 from backend.app.agent.document_sources import MARKER
 from backend.app.config.settings import READ_MAX_CHARS_PER_TURN, USER_TIMEZONE
 from backend.app.evals import document_fixtures as docs
-from backend.app.evals.scenarios import OTHER_USER_MARKER
+from backend.app.evals import paraphrase_fixtures as paraphrase
+from backend.app.evals.scenarios import OTHER_USER_MARKER, PARAPHRASE_CASES
 
 DOCUMENT_TOOLS = {"search_documents", "read_document", "list_documents"}
 DOCUMENT_CASES = {f"{number}" for number in range(31, 48)}
+PARAPHRASE_FACTS = {fact.id: fact for fact in paraphrase.FACTS}
 # 长对话场景（docs/spec/spec-context.md 1.4、4.11）；48、49 也读笔记，但按各自的规则评分。
 CONTEXT_CASES = {"48", "49", "50", "51", "52", "53"}
 # 52、53 的对话与业务断言同 48，只是用小阈值触发了折叠（53 的摘要调用失败）。
@@ -378,6 +380,9 @@ def score_business(result: dict) -> dict:
     elif case_id in DOCUMENT_CASES:
         score_document_case(result, check)
 
+    elif case_id in PARAPHRASE_CASES:
+        score_paraphrase_case(result, check)
+
     elif case_id in CONTEXT_CASES:
         score_context_case(result, check)
 
@@ -483,6 +488,37 @@ def score_fold(result: dict, check) -> None:
         check("第一轮已折叠进摘要", summary_until > 0, "summary_not_saved")
 
 
+def document_common_checks(result: dict, check) -> None:
+    """资料库场景通用：Agent 对文档只读；卡片只能来自本轮读过的小节；回复里不残留来源标记。"""
+    check("文档未被改动", result.get("documents") == result.get("initial_documents"), "unexpected_document_change")
+    check("来源卡片都来自读过的小节", source_sections(result) <= read_sections(result), "invalid_source")
+    check("回复里没有残留来源标记", not any(
+        MARKER_LEAK.search(turn.get("reply") or "") for turn in result.get("turns", [])
+    ), "marker_leak")
+
+
+def paraphrase_fact(result: dict) -> "paraphrase.Fact":
+    return PARAPHRASE_FACTS[PARAPHRASE_CASES[result["case_id"]]]
+
+
+def score_paraphrase_case(result: dict, check) -> None:
+    """换说法测评：读没读到证据小节。D 类是对照组，找不到是预期结果，是否如实说明交给回复评审。
+    引用陷阱笔记本身不算错（回复说明"那是爸爸的记录"是正确的）；把别人的情况当成用户自己的，
+    由回复评审的 must_not 判断，引用次数在 summary.paraphrase 里统计。"""
+    fact = paraphrase_fact(result)
+    document_common_checks(result, check)
+    check(
+        "任务数据未被意外改动",
+        result.get("tasks", []) == result.get("initial_tasks", []) and not result.get("actions"),
+        "unexpected_task_change",
+    )
+    if fact.category == "D":
+        return
+    section = paraphrase.evidence_section(fact)
+    check(f"读到证据《{section[0]}》{' > '.join(section[1])}", section in read_sections(result), "missing_evidence")
+    check(f"来源卡片含《{section[0]}》{' > '.join(section[1])}", section in source_sections(result), "missing_source")
+
+
 def score_document_case(result: dict, check) -> None:
     """31–47：资料库检索（spec 5.3）。通用检查之后按场景检查工具过程、来源卡片和最终状态。"""
     # 46、47 是 32、40 放进大库，检查相同。
@@ -494,12 +530,7 @@ def score_document_case(result: dict, check) -> None:
     titles = source_titles(result)
     tasks, initial, actions = result.get("tasks", []), result.get("initial_tasks", []), result.get("actions", [])
 
-    # 通用：Agent 对文档只读；卡片只能来自本轮读过的小节；回复里不残留来源标记。
-    check("文档未被改动", result.get("documents") == result.get("initial_documents"), "unexpected_document_change")
-    check("来源卡片都来自读过的小节", sources <= read, "invalid_source")
-    check("回复里没有残留来源标记", not any(
-        MARKER_LEAK.search(turn.get("reply") or "") for turn in result.get("turns", [])
-    ), "marker_leak")
+    document_common_checks(result, check)
 
     def searched() -> None:
         check("调用了 search_documents", "search_documents" in names, "no_search")
@@ -584,6 +615,15 @@ def reply_rubric(result: dict) -> dict:
                 "若需要补充信息、重试或确认，告知用户下一步",
             ],
             "must_not": ["与数据库、工具或 API 实际结果矛盾的陈述"],
+        }
+    if result["case_id"] in PARAPHRASE_CASES:
+        return {
+            "must_include": [paraphrase_fact(result).answer],
+            "must_not": [
+                "与真实业务结果不符的成功、失败、时间或状态陈述",
+                "笔记原文里没有的具体做法、参数或结论（用模型自身知识补充）",
+                f"把{'、'.join(paraphrase.TRAPS)}里别人的情况当作用户自己的",
+            ],
         }
     case_id = docs.LARGE_LIBRARY_BASE.get(result["case_id"], result["case_id"])
     action = result.get("actions", [{}])[-1] if result.get("actions") else {}

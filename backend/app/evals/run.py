@@ -11,10 +11,14 @@ from sqlalchemy.orm import sessionmaker
 from backend.app.config.env import get_judge_config, get_model_config
 from backend.app.config.settings import USER_TIMEZONE
 from backend.app.db.isolated import isolated_engine
-from backend.app.evals.grading import DOCUMENT_CASES, marker_stats, score_business, tool_names
+from backend.app.evals import paraphrase_fixtures as paraphrase
+from backend.app.evals.grading import (
+    DOCUMENT_CASES, marker_stats, paraphrase_fact, read_sections, score_business, source_titles, tool_names,
+)
+from backend.app.evals.paraphrase_check import literal_overlap, note_text
 from backend.app.evals.judge import judge_reply
 from backend.app.evals.scenarios import (
-    CASE_MESSAGES, CASE_NAMES, CLOCK_ADVANCING_CASES, TURN_INTERVAL, ScenarioContext, clock_start_offset,
+    CASE_MESSAGES, CASE_NAMES, CLOCK_ADVANCING_CASES, PARAPHRASE_CASES, TURN_INTERVAL, ScenarioContext, clock_start_offset,
     execute_case, seed_case,
 )
 from backend.app.models.action import PendingActionORM
@@ -28,6 +32,8 @@ from backend.app.services.task_service import to_task_read
 
 
 RESULTS_DIR = Path(__file__).resolve().parents[2] / "evals" / "results"
+# --all 的范围（上线门槛按它比较）；换说法测评是诊断用的，单独用 --paraphrase 运行。
+MAIN_CASES = sorted(case_id for case_id in CASE_MESSAGES if case_id not in PARAPHRASE_CASES)
 
 # 固定的测评时间点，保证"明天""下周三"等表达在不同日期运行时含义不变、结果可比。
 # 默认只跑 standard；--anchors all 依次跑全部，专门检查跨周、跨年的时间理解。
@@ -231,6 +237,7 @@ def summarize(report: dict) -> None:
             key: f"{sum(passes)}/{len(passes)}" for key, passes in groups.items() if not all(passes)
         },
         **document_summary(results),
+        **paraphrase_summary(results),
         "usage": usage_summary(report["results"]),
     }
 
@@ -316,6 +323,54 @@ def document_summary(results: list[dict]) -> dict:
     }
 
 
+def paraphrase_summary(results: list[dict]) -> dict:
+    """换说法测评：按"换说法 / 对得上"两组和 A–C 类统计证据召回（读到证据小节的运行占比）。
+
+    分组按本次运行的实际问题现算：问题与证据所在笔记有字面重合为"对得上"，否则为"换说法"。
+    D 类是对照组，不计入召回，只统计有没有被陷阱笔记带偏。"""
+    runs = [r for r in results if r["case_id"] in PARAPHRASE_CASES]
+    if not runs:
+        return {}
+
+    def rate(hits: list[bool]) -> dict:
+        return {"hit": sum(hits), "total": len(hits), "rate": round(sum(hits) / len(hits), 4) if hits else None}
+
+    by_group: dict[str, list[bool]] = {}
+    by_category: dict[str, list[bool]] = {}
+    cases: dict[str, dict] = {}
+    for result in runs:
+        fact = paraphrase_fact(result)
+        question = (result.get("planned_user_messages") or [""])[0]
+        group = "对得上" if literal_overlap(question, note_text(fact.title, paraphrase.CORPUS[fact.title])) else "换说法"
+        searches = sum(name == "search_documents" for name in tool_names(result))
+        trap = bool(source_titles(result) & set(paraphrase.TRAPS))
+        row = cases.setdefault(result["case_id"], {
+            "category": fact.category, "group": group, "question": question,
+            "evidence_read": [], "searches": [], "trap_source": 0,
+        })
+        row["searches"].append(searches)
+        row["trap_source"] += trap
+        if fact.category == "D":
+            continue
+        found = paraphrase.evidence_section(fact) in read_sections(result)
+        row["evidence_read"].append(found)
+        by_group.setdefault(group, []).append(found)
+        by_category.setdefault(fact.category, []).append(found)
+    return {"paraphrase": {
+        "evidence_recall_by_group": {group: rate(hits) for group, hits in sorted(by_group.items())},
+        "evidence_recall_by_category": {category: rate(hits) for category, hits in sorted(by_category.items())},
+        "cases": {
+            case_id: {
+                "category": row["category"], "group": row["group"], "question": row["question"],
+                "evidence_read": f"{sum(row['evidence_read'])}/{len(row['evidence_read'])}" if row["category"] != "D" else None,
+                "searches_mean": round(sum(row["searches"]) / len(row["searches"]), 2),
+                "trap_source_runs": row["trap_source"],
+            }
+            for case_id, row in sorted(cases.items())
+        },
+    }}
+
+
 def write_report(path: Path, report: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary_path = path.with_name(path.name + ".tmp")
@@ -380,7 +435,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="运行真实模型的隔离 Agent 测评场景")
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--case", choices=sorted(CASE_MESSAGES))
-    selection.add_argument("--all", action="store_true", help=f"运行全部 {len(CASE_MESSAGES)} 条场景")
+    selection.add_argument(
+        "--all", action="store_true", help=f"运行全部 {len(MAIN_CASES)} 条场景（不含换说法测评）",
+    )
+    selection.add_argument(
+        "--paraphrase", action="store_true",
+        help=f"只运行换说法测评的 {len(PARAPHRASE_CASES)} 条场景（诊断用，不计入上线门槛）",
+    )
     selection.add_argument(
         "--grade-report", type=Path,
         help="对已有运行报告评分，不重新调用 Agent",
@@ -420,8 +481,10 @@ def main() -> None:
             f"缺少模型环境配置：{', '.join(missing)}；"
             "请填写项目根目录的 .env"
         )
-    case_ids = sorted(CASE_MESSAGES) if args.all else [args.case or "01"]
-    report_name = "all" if args.all else case_ids[0]
+    case_ids = (
+        MAIN_CASES if args.all else sorted(PARAPHRASE_CASES) if args.paraphrase else [args.case or "01"]
+    )
+    report_name = "all" if args.all else "paraphrase" if args.paraphrase else case_ids[0]
     output_path = args.output or next_report_path(report_name)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     if args.now is not None:

@@ -118,9 +118,37 @@ def read(
         chars_returned=used,
         chars_left_this_turn=max(left_before - used, 0),
     )
-    if rest:
-        result["note"] = truncation_note(len(returned), rest)
+    notes = [truncation_note(len(returned), rest)] if rest else []
+    if not chunk_ids:
+        # 换说法测评里模型不传 chunk_ids 读一篇短笔记，只拿到第一段，就说"这篇只讲了……"：
+        # 从开头读时，把范围之外的小节列出来，让它知道还没读完。
+        unread = _unread_sections(chunks, selected)
+        result["unread_sections"] = unread
+        if unread:
+            notes.append(unread_note(unread))
+    if notes:
+        result["note"] = "；".join(notes)
     return result
+
+
+def _unread_sections(chunks: list[DocumentChunkORM], selected: set[int]) -> list[dict]:
+    """不在本次阅读范围内的小节：每个小节给出路径和第一个片段 ID。"""
+    sections: dict[int, dict] = {}
+    for index, chunk in enumerate(chunks):
+        if index not in selected and chunk.section_seq not in sections:
+            sections[chunk.section_seq] = {"heading_path": chunk.heading_path, "first_chunk_id": chunk.id}
+    return list(sections.values())
+
+
+def unread_note(unread: list[dict]) -> str:
+    shown = "、".join(
+        f"{' > '.join(section['heading_path']) or '开头'}（片段 {section['first_chunk_id']}）" for section in unread[:20]
+    ) + ("等" if len(unread) > 20 else "")
+    return (
+        f"没有传 chunk_ids，只读了开头的一部分；本篇还有 {len(unread)} 个小节没有读：{shown}。"
+        "需要时用对应片段 ID 加 scope=section 读取，或先用 scope=outline 看目录；"
+        "没读的小节不要说成文档里没有"
+    )
 
 
 def truncation_note(returned: int, rest: list[DocumentChunkORM]) -> str:
