@@ -105,6 +105,68 @@ class TaskScheduleTests(unittest.TestCase):
             session.get(TaskORM, first["id"]).status = "done"
         self.create("可复用时间", "2026-11-18T14:30:00+08:00", 30)
 
+    def create_start_only(self, title: str, start_at: str) -> dict:
+        arguments = json.dumps({"title": title, "start_at": start_at}, ensure_ascii=False)
+        with Session(self.engine) as session:
+            return json.loads(self.registry.execute_tool("create_task", arguments, session, user_id=self.user_id))
+
+    def test_same_start_rejected_with_or_without_duration(self) -> None:
+        self.create_start_only("只有开始", "2026-11-18T14:00:00+08:00")
+        self.create("有时长", "2026-11-18T16:00:00+08:00", 30)
+        for title, start_at, duration in (
+            ("同一开始·无时长", "2026-11-18T14:00:00+08:00", None),
+            ("同一开始·有时长", "2026-11-18T06:00:00Z", 60),
+            ("与区间同一开始·无时长", "2026-11-18T16:00:00+08:00", None),
+        ):
+            with self.subTest(title=title), self.assertRaises(HTTPException) as raised:
+                if duration is None:
+                    self.create_start_only(title, start_at)
+                else:
+                    self.create(title, start_at, duration)
+            self.assertEqual(raised.exception.status_code, 409)
+        # 开始时间不同就不冲突，即使落在别的只有开始时间的任务之后
+        self.create_start_only("晚一分钟", "2026-11-18T14:01:00+08:00")
+
+    def test_same_start_checked_on_update_and_proposal(self) -> None:
+        from backend.app.schemas.task import TaskUpdate
+        from backend.app.services import action_service, task_service
+
+        self.create_start_only("先占", "2026-11-18T14:00:00+08:00")
+        other = self.create_start_only("后改", "2026-11-18T15:00:00+08:00")
+        change = TaskUpdate(start_at="2026-11-18T14:00:00+08:00")
+        with Session(self.engine) as session, self.assertRaises(HTTPException) as raised:
+            task_service.update_task(session, other["id"], change, other["version"], user_id=self.user_id)
+        self.assertEqual(raised.exception.status_code, 409)
+        with Session(self.engine) as session, self.assertRaises(HTTPException) as raised:
+            action_service.propose_update(session, other["id"], change, user_id=self.user_id)
+        self.assertEqual(raised.exception.status_code, 409)
+
+    def test_done_task_does_not_block_same_start(self) -> None:
+        first = self.create_start_only("已完成", "2026-11-18T14:00:00+08:00")
+        with Session(self.engine) as session, session.begin():
+            session.get(TaskORM, first["id"]).status = "done"
+        self.create_start_only("可复用开始时间", "2026-11-18T14:00:00+08:00")
+
+    def test_database_rejects_same_start(self) -> None:
+        from sqlalchemy.exc import IntegrityError
+
+        from backend.app.repositories.task_repository import is_schedule_conflict
+
+        start_at = datetime(2026, 11, 18, 6)
+        with Session(self.engine) as session, session.begin():
+            session.add(TaskORM(title="A", priority="medium", status="todo", version=1,
+                                start_at=start_at, user_id=self.user_id))
+        with self.assertRaises(IntegrityError) as raised:
+            with Session(self.engine) as session, session.begin():
+                session.add(TaskORM(title="B", priority="medium", status="todo", version=1,
+                                    start_at=start_at, user_id=self.user_id))
+        self.assertTrue(is_schedule_conflict(raised.exception))
+        # 别的用户同一时刻开始不受影响
+        other_user = create_user(self.engine, "bob")
+        with Session(self.engine) as session, session.begin():
+            session.add(TaskORM(title="C", priority="medium", status="todo", version=1,
+                                start_at=start_at, user_id=other_user))
+
     def test_database_rejects_invalid_interval(self) -> None:
         from sqlalchemy.exc import IntegrityError
 

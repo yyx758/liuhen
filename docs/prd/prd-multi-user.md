@@ -221,7 +221,7 @@ ALTER TABLE tasks ADD CONSTRAINT ex_tasks_no_overlap
   WHERE (status = 'todo' AND start_at IS NOT NULL AND end_at IS NOT NULL);
 ```
 
-`repositories/task_repository.find_overlapping_task` 的应用层冲突查询也要带 `user_id`。
+`repositories/task_repository.find_conflicting_task` 的应用层冲突查询也要带 `user_id`。
 
 ### 6.3 客户端提供的 ID：防串号
 

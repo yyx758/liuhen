@@ -151,12 +151,12 @@ def rebase_batch_update(before: TaskRead, proposed: TaskRead, current: TaskRead)
 def find_schedule_conflict(
     session: Session, task_id: int, candidate: TaskRead, *, user_id: int
 ):
-    if candidate.status != "todo" or candidate.start_at is None or candidate.end_at is None:
+    if candidate.status != "todo" or candidate.start_at is None:
         return None
-    return task_repository.find_overlapping_task(
+    return task_repository.find_conflicting_task(
         session,
         to_db_utc(candidate.start_at),
-        to_db_utc(candidate.end_at),
+        to_db_utc(candidate.end_at) if candidate.end_at is not None else None,
         exclude_task_id=task_id,
         user_id=user_id,
     )
@@ -544,7 +544,7 @@ def confirm_action(
                             to_status="conflicted", reason=error,
                         )
             except IntegrityError as exc:
-                if getattr(exc.orig, "sqlstate", None) != "23P01":
+                if not task_repository.is_schedule_conflict(exc):
                     raise
                 if not action_repository.transition_status(
                     session, action_id, "executed", "conflicted"

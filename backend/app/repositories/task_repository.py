@@ -1,10 +1,11 @@
 
 from datetime import datetime, timezone
 
-from sqlalchemy import select, update, delete
+from sqlalchemy import and_, delete, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from backend.app.models.task import TaskORM
+from backend.app.models.task import SAME_START_INDEX, TaskORM
 from backend.app.schemas.task import TaskRead
 
 
@@ -35,21 +36,33 @@ def get_task_by_id(
     return session.scalar(stmt)
 
 
-def find_overlapping_task(
+# 数据库约束兜底拦下的排期冲突：时间段重叠（排他约束）或开始时间相同（部分唯一索引）
+def is_schedule_conflict(exc: IntegrityError) -> bool:
+    sqlstate = getattr(exc.orig, "sqlstate", None)
+    if sqlstate == "23P01":
+        return True
+    diag = getattr(exc.orig, "diag", None)
+    return sqlstate == "23505" and getattr(diag, "constraint_name", None) == SAME_START_INDEX
+
+
+# 排期冲突：开始时间相同，或两个时间段重叠（end_at 为空时只比较开始时间）
+def find_conflicting_task(
     session: Session,
     start_at: datetime,
-    end_at: datetime,
+    end_at: datetime | None,
     exclude_task_id: int | None = None,
     *,
     user_id: int,
 ) -> TaskORM | None:
+    clash = TaskORM.start_at == start_at
+    if end_at is not None:
+        clash = or_(clash, and_(TaskORM.start_at < end_at, TaskORM.end_at > start_at))
     stmt = (
         select(TaskORM)
         .where(
             TaskORM.user_id == user_id,
             TaskORM.status == "todo",
-            TaskORM.start_at < end_at,
-            TaskORM.end_at > start_at
+            clash,
         )
         .limit(1)
     )

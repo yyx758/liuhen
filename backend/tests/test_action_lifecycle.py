@@ -59,14 +59,15 @@ class ActionLifecycleTests(unittest.TestCase):
 
     def test_one_request_creates_independent_proposals_confirmed_in_either_order(self) -> None:
         registry = ToolRegistry()
-        for order in ((0, 1), (1, 0)):
+        # 两轮改到不同的日子：同一用户的待办开始时间不能相同
+        for day, order in ((3, (0, 1)), (4, (1, 0))):
             with self.subTest(order=order):
                 task = self.create_task()
                 arguments = json.dumps({
                     "task_id": task.id,
                     "changes": {
                         "title": "新标题",
-                        "start_at": "2030-01-03T15:00:00+08:00",
+                        "start_at": f"2030-01-0{day}T15:00:00+08:00",
                     },
                 }, ensure_ascii=False)
                 with Session(self.engine) as session:
@@ -92,7 +93,7 @@ class ActionLifecycleTests(unittest.TestCase):
                 with Session(self.engine) as session:
                     current = session.get(TaskORM, task.id)
                     self.assertEqual(current.title, "新标题")
-                    self.assertEqual(current.start_at.isoformat(), "2030-01-03T07:00:00")
+                    self.assertEqual(current.start_at.isoformat(), f"2030-01-0{day}T07:00:00")
                     self.assertEqual(current.version, 3)
                     self.assertEqual(
                         [session.get(PendingActionORM, item["id"]).status for item in proposals],

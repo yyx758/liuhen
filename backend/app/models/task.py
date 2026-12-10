@@ -6,6 +6,8 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from backend.app.db.base import Base
 
+SAME_START_INDEX = "uq_tasks_user_id_todo_start_at"
+
 
 class TaskORM(Base):
     __tablename__ = "tasks"
@@ -59,6 +61,14 @@ class TaskORM(Base):
             (text("tsrange(start_at, end_at, '[)')"), "&&"),
             where=text("status = 'todo' AND start_at IS NOT NULL AND end_at IS NOT NULL"),
             name="ex_tasks_no_overlap",
+        ),
+        # 同一用户的待办开始时间不能相同，不论有没有时长（排他约束只覆盖有结束时间的任务）。
+        Index(
+            SAME_START_INDEX,
+            "user_id",
+            "start_at",
+            unique=True,
+            postgresql_where=text("status = 'todo' AND start_at IS NOT NULL"),
         ),
         Index("ix_tasks_user_id_id", "user_id", "id"),
         CheckConstraint("remind_before_minutes BETWEEN 0 AND 10080", name="ck_tasks_remind_before_minutes"),

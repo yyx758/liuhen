@@ -112,13 +112,13 @@ class ReminderScheduleTests(ReminderTestBase):
     def test_remind_time_uses_start_then_due(self) -> None:
         by_start = self.create("开会", start=at(10), remind=15)
         by_due = self.create("交报告", due=at(12), remind=60)
-        both = self.create("写代码", start=at(10), due=at(18), remind=0)
-        silent = self.create("不提醒", start=at(10))
+        both = self.create("写代码", start=at(13), due=at(18), remind=0)
+        silent = self.create("不提醒", start=at(14))
 
         self.assertEqual(by_start.remind_before_minutes, 15)
         self.assertEqual(self.pending(by_start.id), [at(9, 45)])
         self.assertEqual(self.pending(by_due.id), [at(11)])
-        self.assertEqual(self.pending(both.id), [at(10)])
+        self.assertEqual(self.pending(both.id), [at(13)])
         self.assertIsNone(silent.remind_before_minutes)
         self.assertEqual(self.reminders(silent.id), [])
 

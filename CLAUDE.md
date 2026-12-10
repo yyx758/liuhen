@@ -36,7 +36,7 @@ npm --prefix frontend/app run test                               # 前端单元�
 
 ## 核心业务规则（改代码前需理解）
 
-- 任务至少有 `start_at` 或 `due_at`。截止时间不由开始时间和时长推算；只有同时给出 `start_at` 和 `duration_minutes` 才计算 `end_at` 并做冲突检查。未带时区的时间按 UTC+08:00 解释。
+- 任务至少有 `start_at` 或 `due_at`。截止时间不由开始时间和时长推算；只有同时给出 `start_at` 和 `duration_minutes` 才计算 `end_at` 并检查时间段重叠；同一用户的待办开始时间不能相同（不论有没有时长）。未带时区的时间按 UTC+08:00 解释。
 - Agent 可直接创建任务；修改、删除只生成 `pending_actions` 提案，经 `POST /actions/{id}/confirm` 或 `/cancel` 决定。提案有效期 10 分钟，后台每 60 秒清理到期提案。
 - 提案状态：`pending`、`executed`、`cancelled`、`expired`、`replaced`、`conflicted`、`failed`。确认与取消通过事务和条件状态转换竞争，确认还会核对任务版本。
 - 页面手动修改/删除走 `PATCH`/`DELETE /tasks/{id}`，必须带 `If-Match` 当前版本，版本过旧返回 409；手动变更会把该任务待确认的提案标记为 `replaced`。

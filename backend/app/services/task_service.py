@@ -58,7 +58,7 @@ def create_task(
     try:
         return _create_task(data, session, request_id, user_id)
     except IntegrityError as exc:
-        if getattr(exc.orig, "sqlstate", None) == "23P01":
+        if task_repository.is_schedule_conflict(exc):
             raise HTTPException(409, "时间与已有任务冲突") from exc
         raise
 
@@ -101,7 +101,8 @@ def _create_task(
             except OverflowError as exc:
                 raise HTTPException(422, "任务时长超出可表示的范围") from exc
 
-            conflict = task_repository.find_overlapping_task(session, start_at, end_at, user_id=user_id)
+        if start_at is not None:
+            conflict = task_repository.find_conflicting_task(session, start_at, end_at, user_id=user_id)
             if conflict is not None:
                 raise HTTPException(409, f"时间与任务 {conflict.id} 冲突")
 
@@ -225,7 +226,7 @@ def update_task(
             )
         return after
     except IntegrityError as exc:
-        if getattr(exc.orig, "sqlstate", None) == "23P01":
+        if task_repository.is_schedule_conflict(exc):
             raise HTTPException(409, "时间与已有任务冲突") from exc
         raise
 

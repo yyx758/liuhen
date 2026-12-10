@@ -80,7 +80,7 @@ def run() -> None:
             assert confirmed.status == "executed"
 
         barrier = Barrier(2)
-        original_find = task_repository.find_overlapping_task
+        original_find = task_repository.find_conflicting_task
 
         def synchronized_find(session, start_at, end_at, exclude_task_id=None, *, user_id):
             found = original_find(session, start_at, end_at, exclude_task_id, user_id=user_id)
@@ -100,7 +100,7 @@ def run() -> None:
                 except HTTPException as exc:
                     return exc.status_code
 
-        with patch.object(task_repository, "find_overlapping_task", synchronized_find):
+        with patch.object(task_repository, "find_conflicting_task", synchronized_find):
             with ThreadPoolExecutor(max_workers=2) as pool:
                 statuses = sorted(pool.map(concurrent_create, (1, 2)))
         assert statuses == [201, 409], statuses
